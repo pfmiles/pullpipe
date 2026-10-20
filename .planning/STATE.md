@@ -1,0 +1,84 @@
+---
+gsd_state_version: '1.0'
+status: planning
+progress:
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
+---
+
+# Project State
+
+## Project Reference
+
+See: .planning/PROJECT.md (updated 2026-10-20)
+
+**Core value:** T1–T6 透明性清单是"能转发起就行"与本工具之差的全部所在——TCP 语义完整保真(half-close 逐向传播、FIN/RST 区分、TCP_NODELAY、流级流控、远端解析、断线重连)
+
+**Current focus:** Phase 1: Scaffolding & Toolchain
+
+## Current Position
+
+Phase: 1 of 5 (Scaffolding & Toolchain)
+Plan: 0 of TBD in current phase
+Status: Ready to plan
+Last activity: 2026-10-20 — Roadmap created (5 phases, 22/22 v1 requirements mapped, single milestone v0.1.0)
+
+Progress: [░░░░░░░░░░] 0%
+
+## Performance Metrics
+
+**Velocity:**
+- Total plans completed: 0
+- Average duration: - min
+- Total execution time: 0.0 hours
+
+**By Phase:**
+
+| Phase | Plans | Total | Avg/Plan |
+|-------|-------|-------|----------|
+| - | - | - | - |
+
+**Recent Trend:**
+- Last 5 plans: -
+- Trend: -
+
+*Updated after each plan completion*
+
+## Accumulated Context
+
+### Decisions
+
+Decisions are logged in PROJECT.md Key Decisions table.
+Recent decisions affecting current work:
+
+- [Roadmap]: 5-phase skeleton validated unchanged against research (Phase 1 scaffold → M0 → M1 → M2 → M3), single milestone v0.1.0; dependency chain pump/roles → mux → relay, pairing ∥ crypto, heartbeat before reconnect; all 22 v1 requirements mapped 1:1 to phases.
+- [Phase 1]: yamux 0.14.1 (D4) and Noise `XXpsk0`/`KK` pattern constants to be pinned by the scaffold spike before M1/M2 planning finalizes.
+
+### Pending Todos
+
+[From .planning/todos/pending/ — ideas captured during sessions]
+
+None yet.
+
+### Blockers/Concerns
+
+[Issues that affect future work]
+
+None yet.
+
+## Deferred Items
+
+Items acknowledged and deferred at milestone close, most recent first:
+
+| Category | Item | Status | Deferred At | Milestone |
+|----------|------|--------|-------------|-----------|
+| *(none)* | | | | |
+
+## Session Continuity
+
+Last session: 2026-10-20
+Stopped at: Roadmap created — ROADMAP.md, STATE.md, and REQUIREMENTS.md traceability written; next step is planning Phase 1 (Scaffolding & Toolchain).
+Resume file: None

@@ -76,34 +76,34 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| TRSP-01 | TBD | Pending |
-| TRSP-02 | TBD | Pending |
-| TRSP-03 | TBD | Pending |
-| TRSP-04 | TBD | Pending |
-| TRSP-05 | TBD | Pending |
-| MUX-01 | TBD | Pending |
-| MUX-02 | TBD | Pending |
-| MUX-03 | TBD | Pending |
-| MUX-04 | TBD | Pending |
-| CRYP-01 | TBD | Pending |
-| CRYP-02 | TBD | Pending |
-| CRYP-03 | TBD | Pending |
-| CRYP-04 | TBD | Pending |
-| RELY-01 | TBD | Pending |
-| RELY-02 | TBD | Pending |
-| RELY-03 | TBD | Pending |
-| SEC-01 | TBD | Pending |
-| SEC-02 | TBD | Pending |
-| SEC-03 | TBD | Pending |
-| OPS-01 | TBD | Pending |
-| OPS-02 | TBD | Pending |
-| OPS-03 | TBD | Pending |
+| TRSP-01 | Phase 2 | Pending |
+| TRSP-02 | Phase 2 | Pending |
+| TRSP-03 | Phase 2 | Pending |
+| TRSP-04 | Phase 2 | Pending |
+| TRSP-05 | Phase 2 | Pending |
+| MUX-01 | Phase 3 | Pending |
+| MUX-02 | Phase 3 | Pending |
+| MUX-03 | Phase 3 | Pending |
+| MUX-04 | Phase 3 | Pending |
+| CRYP-01 | Phase 4 | Pending |
+| CRYP-02 | Phase 4 | Pending |
+| CRYP-03 | Phase 4 | Pending |
+| CRYP-04 | Phase 4 | Pending |
+| RELY-01 | Phase 4 | Pending |
+| RELY-02 | Phase 4 | Pending |
+| RELY-03 | Phase 4 | Pending |
+| SEC-01 | Phase 1 | Pending |
+| SEC-02 | Phase 1 | Pending |
+| SEC-03 | Phase 5 | Pending |
+| OPS-01 | Phase 1 | Pending |
+| OPS-02 | Phase 5 | Pending |
+| OPS-03 | Phase 1 | Pending |
 
 **Coverage:**
 - v1 requirements: 22 total
-- Mapped to phases: 0
-- Unmapped: 22 ⚠️ (roadmap creation pending)
+- Mapped to phases: 22
+- Unmapped: 0 ✓ (one phase per requirement)
 
 ---
 *Requirements defined: 2026-10-20*
-*Last updated: 2026-10-20 after initial definition*
+*Last updated: 2026-10-20 after roadmap creation (22/22 mapped)*
