@@ -85,7 +85,7 @@ The research resolved every open mechanism the planner needs:
 |---------|---------|---------|--------------|
 | Rust (stable) | 1.85 (MSRV) | Language | tokio 1.54, clap 4.6.7, tokio-util 0.7.20 all declare `rust_version = 1.85` on crates.io `[VERIFIED: crates.io API 2026-10-21]`; local toolchain is 1.95.0 |
 | clap | 4.6.7 | CLI parsing (derive) | Latest; features `derive` + `env`. `Vec<T>` fields default to `ArgAction::Append`, `num_args = 1` — repeated flags accumulate with zero extra config `[CITED: docs.rs/clap/4.6.7 derive reference]` |
-| tokio | 1.54.0 | Async runtime + TCP | Latest (published 2026-10-19, MSRV 1.85 `[VERIFIED: crates.io API]`). Features for Phase 1: `rt-multi-thread`, `net`, `macros`, `signal`. `io-util`/`time`/`sync` may be skipped until Phase 2, but adding them now (per STACK.md) avoids churn |
+| tokio | 1.54.0 | Async runtime + TCP | Latest (published 2026-10-19, MSRV 1.85 `[VERIFIED: crates.io API]`). Features for Phase 1: `rt-multi-thread`, `net`, `macros`, `signal`, `io-util` — `io-util` is added in Phase 1 (not deferred) because the same-phase yamux spike consumes `tokio::io::duplex`/`tokio::io::split`/AsyncRead/AsyncWrite (Pattern 6; CLAUDE.md's stack row lists it). `time`/`sync` may be skipped until Phase 2, but adding them now (per STACK.md) avoids churn |
 | tracing | 0.1.44 | Structured logging facade | Latest. Spans per role/connection come free later |
 | tracing-subscriber | 0.3.23 | Human-readable fmt output | Latest. `env-filter` feature for `RUST_LOG`; ANSI is **off by default** — must opt in per-TTY (see Logging pattern) |
 | serde | 1.0.229 | TOML deserialization | Latest; `derive` feature. TOML lands in Phase 1 per D-01/D-03 |
@@ -115,17 +115,17 @@ The research resolved every open mechanism the planner needs:
 **Installation (dev deps):**
 ```bash
 cargo add clap@4.6.7 --features derive,env
-cargo add tokio@1.54.0 --features rt-multi-thread,net,macros,signal
+cargo add tokio@1.54.0 --features rt-multi-thread,net,macros,signal,io-util
 cargo add tracing@0.1.44 tracing-subscriber@0.3.23 --features tracing-subscriber/env-filter
 cargo add serde@1.0.229 --features derive toml@1.1.8 thiserror@2.0.21 anyhow@1.0.104
-cargo add --dev yamux@0.14.1 snow@0.10.0 tokio-util@0.7.20 --features tokio-util/compat
+cargo add --dev yamux@0.14.1 snow@0.10.0 futures@0.3.34 tokio-util@0.7.20 --features tokio-util/compat
 cargo add --dev assert_cmd@2.2.2 predicates@3.1.4
 # cross-build tooling (missing on this machine — install step):
 brew install zig cargo-zigbuild        # zig 0.17.0 is the version cargo-zigbuild 0.23.4 pairs with [VERIFIED: Homebrew formula]
 rustup target add x86_64-unknown-linux-musl
 ```
 
-**Version verification:** all versions above confirmed against cargo search `--registry crates-io` on 2026-10-21 (the machine's default `ustc` replacement registry is a mirror; crates.io was queried directly). Publish dates: clap 4.6.7 → 2026-09-14 · tokio 1.54.0 → 2026-10-19 · tracing-subscriber 0.3.23 → 2026-03-13 · yamux 0.14.1 → 2026-09-21 · snow 0.10.0 → 2025-07-19 (still latest) · tokio-util 0.7.20 → 2026-10-09 `[VERIFIED: crates.io API]`.
+**Version verification:** all versions above confirmed against cargo search `--registry crates-io` on 2026-10-21 (the machine's default `ustc` replacement registry is a mirror; crates.io was queried directly). Publish dates: clap 4.6.7 → 2026-09-14 · tokio 1.54.0 → 2026-10-19 · tracing-subscriber 0.3.23 → 2026-03-13 · yamux 0.14.1 → 2026-09-21 · snow 0.10.0 → 2025-07-19 (still latest) · tokio-util 0.7.20 → 2026-10-09 · futures 0.3.34 → 2026-08-11 (rust-version 1.71, direct dev-dep for the spike's `futures::future::poll_fn`) `[VERIFIED: crates.io API]`.
 
 ## Package Legitimacy Audit
 Executed via `gsd-tools query package-legitimacy check --ecosystem crates` (2026-10-21). No SLOP, no SUS.
@@ -143,6 +143,7 @@ Executed via `gsd-tools query package-legitimacy check --ecosystem crates` (2026
 | yamux | crates | ~7y | 348k | github.com/paritytech/yamux | OK | Approved (dev-dep) |
 | snow | crates | ~8y | 359k | github.com/mcginty/snow | OK | Approved (dev-dep) |
 | tokio-util | crates | ~5y | — | github.com/tokio-rs/tokio | OK | Approved (dev-dep) |
+| futures | crates | ~10y | ~15M | github.com/rust-lang/futures-rs | OK | Approved (dev-dep — spike poll_fn only) |
 | assert_cmd | crates | ~8y | 1.5M | github.com/assert-rs/assert_cmd | OK | Approved (dev-dep) |
 | predicates | crates | ~8y | 3.4M | github.com/assert-rs/predicates-rs | OK | Approved (dev-dep) |
 | socket2 | crates | ~8y | 26M | github.com/rust-lang/socket2 | OK | Reserve for Phase 2 only |
@@ -151,6 +152,7 @@ Executed via `gsd-tools query package-legitimacy check --ecosystem crates` (2026
 
 **Packages removed due to SLOP verdict:** none.
 **Packages flagged as suspicious:** none — no `checkpoint:human-verify` tasks required.
+**Planner-revision addition (audit-chain note):** the futures row above was added when the checker flagged 01-04's spike hardcoding `futures::future::poll_fn` with no manifest provider; it was verified directly against the crates.io API the same way as the other rows (max-stable 0.3.34, published 2026-08-11, rust-version 1.71 ≤ MSRV 1.85, ~195M downloads/90d, repository rust-lang/futures-rs; satisfies yamux 0.14.1's declared `^0.3` requirement). Verdict = OK/Approved.
 
 ## Architecture Patterns
 
@@ -563,20 +565,24 @@ let hs_r = Builder::new(kk).local_private_key(&theirs_priv).remote_public_key(&m
 | A4 | zig 0.17.0 (Homebrew-paired with cargo-zigbuild 0.23.4) links a pure-Rust no-C-dep skeleton with zero flags | Build matrix | Installer task fixes at first cross-build |
 | A5 | Windows `%APPDATA%` as the Windows default config dir is acceptable (D-04 only names the XDG path) | Config pattern | User objects → OQ-2 fallback implemented literally (`~/.config` via `HOME`) |
 
-## Open Questions
+## Open Questions (RESOLVED — all four settled in-plan; the RESOLVED note under each records the in-plan resolution)
 
 1. **Relay listen default: `0.0.0.0:<port>` with mandatory `--allow-non-loopback`, or explicit `--listen`?**
+   - **RESOLVED (in-plan):** no default port anywhere — `local` and `relay` both REQUIRE `--listen` (absent = usage error naming `--listen`); uniform SEC-01 policy across roles (01-01-PLAN.md config step).
    - What we know: SEC-01 is product-wide; the relay is the only role you'd usually expose. No user decision specific to relay binds.
    - What's unclear: whether `pullpipe relay` should *require* an explicit `--listen` (no default) to make exposure always deliberate, while `local` defaults to `127.0.0.1.<ephemeral?>` — actually the cleanest: `local` requires `--listen` (no default port exists), relay requires `--listen` too; SEC-01 policy applies to both.
    - Recommendation: no default port anywhere; require `--listen` on local/relay; uniform policy. Phase 2 revisits if direct-mode ergonomics demand a default.
 2. **Windows default config path.**
+   - **RESOLVED (in-plan):** hand-rolled — Windows uses `%APPDATA%\pullpipe\config.toml` via the `APPDATA` env var (~6 LOC), no `directories` crate (01-01-PLAN.md config step).
    - What we know: D-04 locks `~/.config/pullpipe/config.toml` (XDG) + `PULLPIPE_CONFIG`; Windows is a first-class client (D-05).
    - What's unclear: literal `~/.config` on Windows is unusual (`%APPDATA%\pullpipe\config.toml` is the platform convention).
    - Recommendation: unix = XDG; Windows = `%APPDATA%\pullpipe\config.toml` (via `directories` crate if added, else `APPDATA` env); note it in `--help`. Flag for user confirmation at plan review.
 3. **rust-toolchain pinning: 1.85 (MSRV floor) vs latest stable.**
+   - **RESOLVED (in-plan):** commit `rust-toolchain.toml` with `channel = "1.85"` + `components = ["rustfmt", "clippy"]`, paired with `rust-version = "1.85"` in Cargo.toml (01-01-PLAN.md toolchain-statics step).
    - What we know: Claude's Discretion item; all pinned crates declare MSRV 1.85; machine runs 1.95.0; CI runners ship newer stable.
    - What's unclear: none — recommendation is to commit `rust-toolchain.toml` with `channel = "1.85"` + `components = ["rustfmt", "clippy"]` for reproducible local/CI parity (a one-line bump later), with `rust-version = "1.85"` in Cargo.toml so newer-stable machines can't silently depend on post-MSRV APIs.
 4. **Naming of `TargetAddr` (struct) and `--connect` (remote role) — provisional surfaces.**
+   - **RESOLVED (in-plan):** `remote --connect` is the typed `TargetAddr` — the provisional `SocketAddr` suggestion below is superseded by the locked T5 string-host resolution rule (01-01-PLAN.md cli step).
    - What we know: D-02 locks only `--listen`/`--target`. Remote's Phase 2 shape (dial tunnel to local side) needs a target-style arg; exact semantics arrive with the protocol phase.
    - Recommendation: `remote --connect <HOST:PORT>` (SocketAddr — the remote may resolve hostnames, per T5's "resolver = dialing machine"). Treat as provisional, validated for syntax only this phase.
 
@@ -665,7 +671,7 @@ Probed 2026-10-21 on the dev machine (macOS 26.5.2, Apple Silicon, `Darwin perif
 ## Sources
 
 ### Primary (HIGH confidence — fetched this session)
-- [crates.io API](https://crates.io/api/v1/crates/{crate}/{version}) + `cargo search --registry crates-io` — exact versions/MSRV/publish dates: tokio 1.54.0 (rust_version 1.85, 2026-10-19), clap 4.6.7 (1.85, 2026-09-14), yamux 0.14.1 (2026-09-21, MSRV undeclared), snow 0.10.0 (1.85, 2025-07-19), tracing 0.1.44, tracing-subscriber 0.3.23 (1.65, 2026-03-13), serde 1.0.229, toml 1.1.8, thiserror 2.0.21, anyhow 1.0.104, tokio-util 0.7.20 (1.85, 2026-10-09), assert_cmd 2.2.2, trycmd 1.2.1, predicates 3.1.4, socket2 0.6.5, cargo-zigbuild 0.23.4; dependency manifests proving yamux is tokio-free and **snowstorm 0.4.0 pins snow ^0.9**
+- [crates.io API](https://crates.io/api/v1/crates/{crate}/{version}) + `cargo search --registry crates-io` — exact versions/MSRV/publish dates: tokio 1.54.0 (rust_version 1.85, 2026-10-19), clap 4.6.7 (1.85, 2026-09-14), yamux 0.14.1 (2026-09-21, MSRV undeclared), snow 0.10.0 (1.85, 2025-07-19), tracing 0.1.44, tracing-subscriber 0.3.23 (1.65, 2026-03-13), serde 1.0.229, toml 1.1.8, thiserror 2.0.21, anyhow 1.0.104, tokio-util 0.7.20 (1.85, 2026-10-09), futures 0.3.34 (1.71, 2026-08-11), assert_cmd 2.2.2, trycmd 1.2.1, predicates 3.1.4, socket2 0.6.5, cargo-zigbuild 0.23.4; dependency manifests proving yamux is tokio-free (and declares `futures ^0.3`) and **snowstorm 0.4.0 pins snow ^0.9**
 - [paritytech/yamux @ v0.14.1](https://github.com/paritytech/yamux/tree/v0.14.1) source — `Config` fields/defaults (src/lib.rs:79–95,126–163), `Connection::new/poll_new_outbound/poll_next_inbound/poll_close` (src/connection.rs:90,99,152,207), FIN via `poll_close` (src/connection/stream.rs:421–447), RST on drop w/o close (src/connection.rs:516–537,600–605), reset observable as EOF `Ok(0)` (src/connection/stream.rs:354–355) + write `WriteZero` error (205–208), `can_read/can_write` (66–73), `ConnectionError` variants (src/error.rs:16–57)
 - [mcginty/snow @ v0.10.0](https://github.com/mcginty/snow/tree/v0.10.0) source — default features (Cargo.toml [features]), `Builder::{new,psk,local_private_key,remote_public_key,prologue,generate_keypair,build_initiator,build_responder}` (src/builder.rs:80–205), param names 25519/ChaChaPoly/BLAKE2s (src/params/mod.rs:58,87,118), `XXpsk0` acceptance + psk-token test (src/params/mod.rs:302–345), pattern list incl. KK (src/params/patterns.rs:111–121), `needs_local_static_key`/`need_known_remote_pubkey` (136–158), `HandshakeState`/`TransportState` read/write signatures (src/handshakestate.rs:209,336,496,522; src/transportstate.rs:57,80), `PSKLEN`/`TAGLEN`/`MAXMSGLEN` (src/constants.rs:1–7)
 - [tracing-subscriber 0.3.23 source](https://docs.rs/crate/tracing-subscriber/0.3.23/source/src/fmt/mod.rs) — ANSI default is OFF (`is_ansi: false`, format/mod.rs:444); `with_ansi` opt-in (mod.rs:633)

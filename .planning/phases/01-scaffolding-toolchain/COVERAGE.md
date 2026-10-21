@@ -1,0 +1,5 @@
+# Phase 1 API Coverage — Declaration
+
+**No external API integration:** this phase integrates zero external APIs, SDKs, or services — it binds local `TcpListener` sockets (`--listen`), parses a host:port string (`--target`/`--connect` into a custom `TargetAddr`), and wires a CLI config contract in-process; every network-adjacent noun names a socket, not an API.
+
+**Detector signal review:** `api-coverage.cjs` reported `detected: true` on a single signal — the verb `wire` + noun `endpoint` matched by the phrase "two-endpoint wire" describing `tokio::io::duplex(64 * 1024)`, the in-memory test harness pair used by `examples/spike.rs`. That is a channel wire between two halves of a tokio duplex stream inside one process — no integration surface exists on either side of it. The signal is a false positive; there is no coverage matrix to produce because there is no integration to cover.
