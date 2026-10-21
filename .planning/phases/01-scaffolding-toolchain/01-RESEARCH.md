@@ -4,6 +4,44 @@
 **Domain:** Rust CLI scaffolding — clap 4 CLI surface, security-policy startup validation, release/build matrix (musl-static / macOS native / Windows-MSVC-via-CI), tokio+tracing wiring, and a decision-producing yamux 0.14.1 + snow 0.10.0 spike.
 **Confidence:** HIGH — every API surface claim verified against upstream tagged source (yamux v0.14.1, snow v0.10.0, tracing-subscriber 0.3.23), the crates.io API (versions, MSRV, publish dates, dependency manifests), and official docs/changelogs. No claim rests on training memory alone.
 
+<user_constraints>## User Constraints (from CONTEXT.md)
+
+### Phase Boundary (verbatim)
+A compilable Rust project that already behaves like the shipping tool at the CLI and security-baseline level — one binary dispatching all three roles (`local` / `remote` / `relay`), loopback-default binding with explicit warning on non-loopback, fail-fast privileged-port rejection, rathole-style release profile — plus a decision-producing yamux/snow spike that pins D4 and the Noise pattern constants before M1/M2 commit to them. Also in scope this phase: the three-target release matrix (three OSes, three machines), the 3-OS CI baseline, and an N-capable mapping model (single-mapping execution).
+
+Out of scope (in later phases): actual byte forwarding (Phase 2), mux streams/flow control (Phase 3), relay+pairing+crypto+reconnect (Phase 4), audit log / service units / regression net (Phase 5), QR codes and multi-mapping execution (OPS-11/OPS-12, v1.x).
+
+### Locked Decisions
+- **D-01:** Mapping may be expressed both as CLI flags and as a TOML config file; flags take priority and support the full capability set. TOML serves persisted multi-mapping (systemd // zero-arg restarts). — **Reversibility:** one-way — the v0.1.0 CLI contract users' scripts and systemd units will depend on; removing either surface later breaks published usage.
+- **D-02:** A single mapping is written `--listen <ADDR> + --target <ADDR>`; repeating the flag pair expresses multiple mappings. Terminology matches the blueprint's listener/dial wording. — **Reversibility:** one-way — published CLI contract in v0.1.0; renaming later breaks user scripts and docs.
+- **D-03:** N-capable from the start: in-memory structures, CLI parsing, and TOML parsing all model and validate N mappings; execution runs only the first single mapping. This pays off OPS-12's "design N-capable from Phase 1, ship single-mapping" with zero restructuring risk.
+- **D-04:** TOML config defaults to `~/.config/pullpipe/config.toml` (XDG), overridable via the `PULLPIPE_CONFIG` environment variable. — **Reversibility:** costly — the config path convention outlives the first release; moving it later means migrating user configs and docs.
+- **D-05:** Deployment topology is three machines, three OSes: **relay** on a cloud Linux x86_64 VPS; **daemon (remote agent)** on the corporate Mac (Apple Silicon); **client (local)** on a home Windows 11 x86_64 machine. The serial build matrix for Phase 1 is therefore `x86_64-unknown-linux-musl` (relay) + `aarch64-apple-darwin` (daemon, native Mach-O — musl is Linux-only) + `x86_64-pc-windows-msvc` (client, via GitHub Actions windows runner). musl-static applies to the Linux side only.
+- **D-06:** Phase 1 lands the GitHub Actions 3-OS CI baseline (fmt + clippy + test on every commit on linux/macos/windows). Windows builds — and eventually release binaries — depend on CI windows runners since the dev machine is macOS.
+- **D-07:** The decision-producing spike is a rerunnable example/spike crate committed to the repo, plus a standalone spike report document; PROJECT.md Key Decisions records only the final locked sentences (D4 pinned, Noise pattern constants fixed).
+- **D-08:** `yamux`/`snow` dependencies live only in the spike example crate. The main binary stays dependency-minimal this phase; Phase 3/4 introduce the validated versions when they actually use them.
+- **D-09:** All CLI copy — `--help`, error messages, SEC-01 warnings — is English (open-source convention, clap's generated help is already English). — **Reversibility:** costly.
+- **D-10:** Runtime logging (tracing) is human-readable text: timestamps, color on TTY, plain when redirected. SEC-03's JSONL audit log (Phase 5) is a separate data channel and unaffected.
+- **D-11:** `--help` ships with end-to-end usage examples per role (e.g. `pullpipe local --listen 127.0.0.1:5432 --target db.internal:5432`) plus explicit statements of the SEC-01/SEC-02 default behaviors.
+
+### Claude's Discretion
+User deferred no decisions; all above were explicit choices. Left to planner/executor discretion (covered by research): workspace layout (single crate vs lib+bin), rust-toolchain pinning (1.85+), exact release-profile flags (`panic=abort`, `lto=true`, `codegen-units=1`, `strip=true` per research STACK.md), zig toolchain version, and the spike's verification detail (yamux half-close→FIN / reset→RST mapping under tokio with explicit `Configuration`; snow accepting `Noise_XXpsk0_25519_ChaChaPoly_BLAKE2s` first-contact and `KK` reconnect).
+
+### Deferred Ideas (OUT OF SCOPE)
+None — discussion stayed within phase scope.
+</user_constraints>
+
+<phase_requirements>
+## Phase Requirements
+
+| ID | Description | Research Support |
+|----|-------------|------------------|
+| SEC-01 | 本地绑定硬默认 `127.0.0.1`;任何非 loopback 绑定需要显式选项并打印警告 | `ip().is_loopback()` policy fn + `--allow-non-loopback` flag + exact warning string; applies to both `--listen` and TOML; §SEC-01 |
+| SEC-02 | 特权端口(<1024)在启动时明确报错,给出清晰提示 | `port < 1024` check inside `Config::validate()`, before any `TcpListener::bind`; shared by CLI + TOML; §SEC-02 |
+| OPS-01 | 单二进制三角色 CLI(local / remote / relay 由参数切换),提供 --help 与参数校验 | clap 4.6.7 derive, Subcommand enum, per-role `--help` with usage examples (D-11); §CLI |
+| OPS-03 | 静态 musl 单二进制构建(约 500 KiB 目标):panic=abort、lto、strip 的 release profile | `[profile.release]` block verified against rathole; cargo-zigbuild 0.23.4 + zig 0.17.0 hero path; CI 3-OS baseline + musl build job; §Release Profile & Build Matrix |
+</phase_requirements>
+
 ## Summary
 
 Phase 1 must deliver a `cargo build --release`-compilable skeleton that already behaves like the shipping tool at the CLI boundary: one binary, three role subcommands, an N-capable mapping model (flags + TOML), loopback-hard-default binding with opt-in warning, fail-fast privileged-port rejection, a rathole-style release profile, a 3-OS CI baseline, and a committed, rerunnable spike that pins yamux and the Noise pattern constants into PROJECT.md Key Decisions.
@@ -39,45 +77,6 @@ The research resolved every open mechanism the planner needs:
 - Quality is defined by the T1–T6 transparency checklist — Phase 2+ owns T1–T6, but Phase 1's validation structure and spike must not foreclose them.
 - One flat crate, one binary (ARCHITECTURE.md) — no workspace ceremony.
 - GSD workflow: phase artifacts live under `.planning/`, atomic scoped commits — no direct repo edits outside the GSD flows.
-
-<phase_requirements>
-## Phase Requirements
-
-| ID | Description | Research Support |
-|----|-------------|------------------|
-| SEC-01 | 本地绑定硬默认 `127.0.0.1`;任何非 loopback 绑定需要显式选项并打印警告 | `ip().is_loopback()` policy fn + `--allow-non-loopback` flag + exact warning string; applies to both `--listen` and TOML; §SEC-01 |
-| SEC-02 | 特权端口(<1024)在启动时明确报错,给出清晰提示 | `port < 1024` check inside `Config::validate()`, before any `TcpListener::bind`; shared by CLI + TOML; §SEC-02 |
-| OPS-01 | 单二进制三角色 CLI(local / remote / relay 由参数切换),提供 --help 与参数校验 | clap 4.6.7 derive, Subcommand enum, per-role `--help` with usage examples (D-11); §CLI |
-| OPS-03 | 静态 musl 单二进制构建(约 500 KiB 目标):panic=abort、lto、strip 的 release profile | `[profile.release]` block verified against rathole; cargo-zigbuild 0.23.4 + zig 0.17.0 hero path; CI 3-OS baseline + musl build job; §Release Profile & Build Matrix |
-</phase_requirements>
-
-<user_constraints>
-## User Constraints (from CONTEXT.md)
-
-### Phase Boundary (verbatim)
-A compilable Rust project that already behaves like the shipping tool at the CLI and security-baseline level — one binary dispatching all three roles (`local` / `remote` / `relay`), loopback-default binding with explicit warning on non-loopback, fail-fast privileged-port rejection, rathole-style release profile — plus a decision-producing yamux/snow spike that pins D4 and the Noise pattern constants before M1/M2 commit to them. Also in scope this phase: the three-target release matrix (three OSes, three machines), the 3-OS CI baseline, and an N-capable mapping model (single-mapping execution).
-
-Out of scope (in later phases): actual byte forwarding (Phase 2), mux streams/flow control (Phase 3), relay+pairing+crypto+reconnect (Phase 4), audit log / service units / regression net (Phase 5), QR codes and multi-mapping execution (OPS-11/OPS-12, v1.x).
-
-### Locked Decisions
-- **D-01:** Mapping may be expressed both as CLI flags and as a TOML config file; flags take priority and support the full capability set. TOML serves persisted multi-mapping (systemd // zero-arg restarts). — **Reversibility:** one-way — the v0.1.0 CLI contract users' scripts and systemd units will depend on; removing either surface later breaks published usage.
-- **D-02:** A single mapping is written `--listen <ADDR> + --target <ADDR>`; repeating the flag pair expresses multiple mappings. Terminology matches the blueprint's listener/dial wording. — **Reversibility:** one-way — published CLI contract in v0.1.0; renaming later breaks user scripts and docs.
-- **D-03:** N-capable from the start: in-memory structures, CLI parsing, and TOML parsing all model and validate N mappings; execution runs only the first single mapping. This pays off OPS-12's "design N-capable from Phase 1, ship single-mapping" with zero restructuring risk.
-- **D-04:** TOML config defaults to `~/.config/pullpipe/config.toml` (XDG), overridable via the `PULLPIPE_CONFIG` environment variable. — **Reversibility:** costly — the config path convention outlives the first release; moving it later means migrating user configs and docs.
-- **D-05:** Deployment topology is three machines, three OSes: **relay** on a cloud Linux x86_64 VPS; **daemon (remote agent)** on the corporate Mac (Apple Silicon); **client (local)** on a home Windows 11 x86_64 machine. The serial build matrix for Phase 1 is therefore `x86_64-unknown-linux-musl` (relay) + `aarch64-apple-darwin` (daemon, native Mach-O — musl is Linux-only) + `x86_64-pc-windows-msvc` (client, via GitHub Actions windows runner). musl-static applies to the Linux side only.
-- **D-06:** Phase 1 lands the GitHub Actions 3-OS CI baseline (fmt + clippy + test on every commit on linux/macos/windows). Windows builds — and eventually release binaries — depend on CI windows runners since the dev machine is macOS.
-- **D-07:** The decision-producing spike is a rerunnable example/spike crate committed to the repo, plus a standalone spike report document; PROJECT.md Key Decisions records only the final locked sentences (D4 pinned, Noise pattern constants fixed).
-- **D-08:** `yamux`/`snow` dependencies live only in the spike example crate. The main binary stays dependency-minimal this phase; Phase 3/4 introduce the validated versions when they actually use them.
-- **D-09:** All CLI copy — `--help`, error messages, SEC-01 warnings — is English (open-source convention, clap's generated help is already English). — **Reversibility:** costly.
-- **D-10:** Runtime logging (tracing) is human-readable text: timestamps, color on TTY, plain when redirected. SEC-03's JSONL audit log (Phase 5) is a separate data channel and unaffected.
-- **D-11:** `--help` ships with end-to-end usage examples per role (e.g. `pullpipe local --listen 127.0.0.1:5432 --target db.internal:5432`) plus explicit statements of the SEC-01/SEC-02 default behaviors.
-
-### Claude's Discretion
-User deferred no decisions; all above were explicit choices. Left to planner/executor discretion (covered by research): workspace layout (single crate vs lib+bin), rust-toolchain pinning (1.85+), exact release-profile flags (`panic=abort`, `lto=true`, `codegen-units=1`, `strip=true` per research STACK.md), zig toolchain version, and the spike's verification detail (yamux half-close→FIN / reset→RST mapping under tokio with explicit `Configuration`; snow accepting `Noise_XXpsk0_25519_ChaChaPoly_BLAKE2s` first-contact and `KK` reconnect).
-
-### Deferred Ideas (OUT OF SCOPE)
-None — discussion stayed within phase scope.
-</user_constraints>
 
 ## Standard Stack
 
