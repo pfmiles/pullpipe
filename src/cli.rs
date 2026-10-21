@@ -17,20 +17,27 @@ impl TargetAddr {
     pub fn parse_str(s: &str) -> Result<Self, String> {
         // try SocketAddr first (handles [v6]:port), else split at LAST ':' → host, port
         if let Ok(sa) = s.parse::<SocketAddr>() {
-            let t = Self { host: sa.ip().to_string(), port: sa.port() };
+            let t = Self {
+                host: sa.ip().to_string(),
+                port: sa.port(),
+            };
             if t.port == 0 {
                 return Err("port must be 1..=65535".into());
             }
             return Ok(t);
         }
-        let (h, p) =
-            s.rsplit_once(':').ok_or_else(|| format!("expected HOST:PORT, got {s:?}"))?;
+        let (h, p) = s
+            .rsplit_once(':')
+            .ok_or_else(|| format!("expected HOST:PORT, got {s:?}"))?;
         let host = h.trim_matches(['[', ']']);
         let port: u16 = p.parse().map_err(|_| format!("invalid port {p:?}"))?;
         if port == 0 {
             return Err("port must be 1..=65535".into());
         }
-        Ok(Self { host: host.to_string(), port })
+        Ok(Self {
+            host: host.to_string(),
+            port,
+        })
     }
 }
 
@@ -73,10 +80,14 @@ pub struct LocalArgs {
           help = "Target to dial on the remote machine; may be a hostname (resolved remotely)")]
     pub target: Vec<TargetAddr>,
     #[arg(long, help = "Permit non-loopback listen addresses (prints a warning)")]
-    pub allow_non_loopback: bool,          // SEC-01 explicit opt-in
-    #[arg(long, env = "PULLPIPE_CONFIG", value_name = "PATH",
-          help = "TOML config file (default ~/.config/pullpipe/config.toml)")]
-    pub config: Option<PathBuf>,           // D-04 (requires clap `env` feature)
+    pub allow_non_loopback: bool, // SEC-01 explicit opt-in
+    #[arg(
+        long,
+        env = "PULLPIPE_CONFIG",
+        value_name = "PATH",
+        help = "TOML config file (default ~/.config/pullpipe/config.toml)"
+    )]
+    pub config: Option<PathBuf>, // D-04 (requires clap `env` feature)
 }
 
 /// Runs next to the service to expose (provisional surface; dialing lands with the Phase 2 pump).
@@ -94,5 +105,5 @@ pub struct RelayArgs {
           help = "Local address to bind (default policy: loopback only)")]
     pub listen: Vec<SocketAddr>,
     #[arg(long, help = "Permit non-loopback listen addresses (prints a warning)")]
-    pub allow_non_loopback: bool,          // SEC-01 explicit opt-in
+    pub allow_non_loopback: bool, // SEC-01 explicit opt-in
 }
