@@ -37,13 +37,13 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### SEC — 安全基线
 
-- [ ] **SEC-01**: 本地绑定硬默认 `127.0.0.1`;任何非 loopback 绑定需要显式选项并打印警告
-- [ ] **SEC-02**: 特权端口(<1024)在启动时明确报错,给出清晰提示(提权 UX 在启动时处理)
+- [x] **SEC-01**: 本地绑定硬默认 `127.0.0.1`;任何非 loopback 绑定需要显式选项并打印警告
+- [x] **SEC-02**: 特权端口(<1024)在启动时明确报错,给出清晰提示(提权 UX 在启动时处理)
 - [ ] **SEC-03**: remote-side 审计日志——远端 agent 以 JSONL 记录每条入站流:来源、目标、字节数(家庭机器安心来源)
 
 ### OPS — 运维
 
-- [ ] **OPS-01**: 单二进制三角色 CLI(local / remote / relay 由参数切换),提供 --help 与参数校验
+- [x] **OPS-01**: 单二进制三角色 CLI(local / remote / relay 由参数切换),提供 --help 与参数校验
 - [ ] **OPS-02**: systemd/launchd 服务单元模板,支持非特权运行
 - [ ] **OPS-03**: 静态 musl 单二进制构建(约 500 KiB 目标):panic=abort、lto、strip 的 release profile
 
@@ -92,10 +92,10 @@ Which phases cover which requirements. Updated during roadmap creation.
 | RELY-01 | Phase 4 | Pending |
 | RELY-02 | Phase 4 | Pending |
 | RELY-03 | Phase 4 | Pending |
-| SEC-01 | Phase 1 | Pending |
-| SEC-02 | Phase 1 | Pending |
+| SEC-01 | Phase 1 | Complete |
+| SEC-02 | Phase 1 | Complete |
 | SEC-03 | Phase 5 | Pending |
-| OPS-01 | Phase 1 | Pending |
+| OPS-01 | Phase 1 | Complete |
 | OPS-02 | Phase 5 | Pending |
 | OPS-03 | Phase 1 | Pending |
 

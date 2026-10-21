@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 01
 current_phase_name: Scaffolding & Toolchain
 status: executing
-stopped_at: Phase 1 context gathered
-last_updated: "2026-10-21T09:34:04.399Z"
+stopped_at: Completed 01-01-PLAN.md
+last_updated: "2026-10-21T10:07:08.877Z"
 last_activity: 2026-10-21
 last_activity_desc: Phase 01 execution started
-state_head: b886c95cb29ef81acaf89dd60fb48cc378ae4921
+state_head: cb71dd6bb658cb3bb9f9aafde8b1255c07e9cdbf
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 4
-  completed_plans: 0
+  completed_plans: 1
 ---
 
 # Project State
@@ -29,8 +29,8 @@ See: .planning/PROJECT.md (updated 2026-10-20)
 ## Current Position
 
 Phase: 01 (Scaffolding & Toolchain) — EXECUTING
-Plan: 1 of 4
-Status: Executing Phase 01
+Plan: 2 of 4
+Status: Ready to execute
 Last activity: 2026-10-21 — Phase 01 execution started
 
 Progress: [░░░░░░░░░░] 0%
@@ -53,6 +53,11 @@ Progress: [░░░░░░░░░░] 0%
 - Trend: -
 
 *Updated after each plan completion*
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 01 P01-01 | 20 | 4 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -63,6 +68,8 @@ Recent decisions affecting current work:
 
 - [Roadmap]: 5-phase skeleton validated unchanged against research (Phase 1 scaffold → M0 → M1 → M2 → M3), single milestone v0.1.0; dependency chain pump/roles → mux → relay, pairing ∥ crypto, heartbeat before reconnect; all 22 v1 requirements mapped 1:1 to phases.
 - [Phase 1]: yamux 0.14.1 (D4) and Noise `XXpsk0`/`KK` pattern constants to be pinned by the scaffold spike before M1/M2 planning finalizes.
+- [Phase 01]: Task 1 resolved contract-as-locked: v0.1.0 CLI+config contract implemented byte-for-byte from 01-CONTEXT.md (D-01 dual flag/TOML surface flags-replace-TOML, D-02 repeatable --listen/--target pairs, D-04 PULLPIPE_CONFIG + XDG/APPDATA default, D-09 English-only copy)
+- [Phase 01]: Relay validates --listen through the same policy checks as local (uniform SEC-01/SEC-02); relay/remote take CLI args only this phase; rust-toolchain.toml pins 1.85 and rustup auto-installed 1.85.1
 
 ### Pending Todos
 
@@ -86,6 +93,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-10-21T06:21:58.521Z
-Stopped at: Phase 1 context gathered
-Resume file: .planning/phases/01-scaffolding-toolchain/01-CONTEXT.md
+Last session: 2026-10-21T10:07:08.853Z
+Stopped at: Completed 01-01-PLAN.md
+Resume file: None

@@ -33,10 +33,10 @@ Decimal phases appear between their surrounding integers in numeric order.
   4. Starting with a privileged port (<1024) fails immediately at startup with a clear, actionable error (SEC-02).
   5. The decision-producing spike passes: yamux 0.14.1 maps half-close → FIN and reset → RST under a tokio glue task with explicit Configuration; snow 0.10.0 accepts `Noise_XXpsk0_25519_ChaChaPoly_BLAKE2s` and the KK reconnect pattern — the results are recorded in PROJECT.md Key Decisions (D4 pinned, pattern constants fixed).
 
-**Plans:** 4 plans
+**Plans:** 1/4 plans executed
 Plans:
 **Wave 1**
-- [ ] 01-01-PLAN.md — Walking skeleton: skeleton crate + one binary speaking the security-default CLI/config contract (tracer; OPS-01, SEC-01, SEC-02)
+- [x] 01-01-PLAN.md — Walking skeleton: skeleton crate + one binary speaking the security-default CLI/config contract (tracer; OPS-01, SEC-01, SEC-02)
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 01-02-PLAN.md — Behavioral validation net: tests/cli_surface.rs + tests/security_policy.rs + tests/profile.rs (SEC-01, SEC-02, OPS-01, OPS-03)
@@ -121,7 +121,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Scaffolding & Toolchain | TBD | Not started | - |
+| 1. Scaffolding & Toolchain | 1/4 | In Progress | - |
 | 2. Direct Mode (M0) | TBD | Not started | - |
 | 3. Multiplexing & Concurrency (M1) | TBD | Not started | - |
 | 4. Relay + Pairing + Crypto + Reconnect (M2) | TBD | Not started | - |
