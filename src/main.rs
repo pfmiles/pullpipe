@@ -25,11 +25,7 @@ async fn run(cli: Cli) -> Result<(), ConfigError> {
             config.validate()?;
             pullpipe::local::run(config).await
         }
-        Role::Remote(_) => Err(ConfigError::Runtime(
-            "the remote role is wired in the next task of this plan".into(),
-        )),
-        Role::Relay(_) => Err(ConfigError::Runtime(
-            "the relay role is wired in the next task of this plan".into(),
-        )),
+        Role::Remote(args) => pullpipe::remote::run(args).await,
+        Role::Relay(args) => pullpipe::relay::run(args).await,
     }
 }
