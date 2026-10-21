@@ -1,0 +1,98 @@
+//! clap 4.6.7 derive surface: one binary, three roles, repeatable mapping pairs (D-02).
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use clap::{ArgAction, Parser, Subcommand};
+
+/// A target to dial on the remote machine. `host` stays a string so `db.internal:5432`
+/// parses and resolution happens on the remote side (T5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetAddr {
+    pub host: String,
+    pub port: u16,
+}
+
+impl TargetAddr {
+    pub fn parse_str(s: &str) -> Result<Self, String> {
+        // try SocketAddr first (handles [v6]:port), else split at LAST ':' → host, port
+        if let Ok(sa) = s.parse::<SocketAddr>() {
+            let t = Self { host: sa.ip().to_string(), port: sa.port() };
+            if t.port == 0 {
+                return Err("port must be 1..=65535".into());
+            }
+            return Ok(t);
+        }
+        let (h, p) =
+            s.rsplit_once(':').ok_or_else(|| format!("expected HOST:PORT, got {s:?}"))?;
+        let host = h.trim_matches(['[', ']']);
+        let port: u16 = p.parse().map_err(|_| format!("invalid port {p:?}"))?;
+        if port == 0 {
+            return Err("port must be 1..=65535".into());
+        }
+        Ok(Self { host: host.to_string(), port })
+    }
+}
+
+impl std::fmt::Display for TargetAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.host, self.port)
+    }
+}
+
+#[derive(Parser)]
+#[command(
+    name = "pullpipe",
+    version,
+    about = "Transparent TCP port forwarder: map remote TCP sockets onto local ports",
+    after_help = "EXAMPLES:\n  pullpipe local --listen 127.0.0.1:5432 --target db.internal:5432\n  pullpipe relay --listen 0.0.0.0:9000 --allow-non-loopback\n  pullpipe remote --connect 192.168.1.20:9000\n\nSECURITY DEFAULTS:\n  - Binds default to loopback-only; use --allow-non-loopback to expose to other hosts.\n  - Ports below 1024 are rejected at startup."
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub role: Role,
+}
+
+#[derive(Subcommand)]
+pub enum Role {
+    /// Maps a remote TCP service onto a local 127.0.0.1 port.
+    Local(LocalArgs),
+    /// Runs next to the service to expose; dials the target and forwards bytes.
+    Remote(RemoteArgs),
+    /// Runs the dumb relay that splices two encrypted tunnels together.
+    Relay(RelayArgs),
+}
+
+/// Maps a remote TCP service onto a local 127.0.0.1 port. (this doc line becomes --help text)
+#[derive(clap::Args)]
+pub struct LocalArgs {
+    #[arg(long, value_name = "ADDR", action = ArgAction::Append, num_args = 1,
+          help = "Local address to bind (default policy: loopback only)")]
+    pub listen: Vec<SocketAddr>,
+    #[arg(long, value_name = "HOST:PORT", action = ArgAction::Append, num_args = 1,
+          value_parser = TargetAddr::parse_str,
+          help = "Target to dial on the remote machine; may be a hostname (resolved remotely)")]
+    pub target: Vec<TargetAddr>,
+    #[arg(long, help = "Permit non-loopback listen addresses (prints a warning)")]
+    pub allow_non_loopback: bool,          // SEC-01 explicit opt-in
+    #[arg(long, env = "PULLPIPE_CONFIG", value_name = "PATH",
+          help = "TOML config file (default ~/.config/pullpipe/config.toml)")]
+    pub config: Option<PathBuf>,           // D-04 (requires clap `env` feature)
+}
+
+/// Runs next to the service to expose (provisional surface; dialing lands with the Phase 2 pump).
+#[derive(clap::Args)]
+pub struct RemoteArgs {
+    #[arg(long, value_name = "HOST:PORT", value_parser = TargetAddr::parse_str,
+          help = "Address of the local/relay end to connect to; syntax-validated this phase")]
+    pub connect: TargetAddr,
+}
+
+/// Runs the dumb relay that splices two encrypted tunnels together.
+#[derive(clap::Args)]
+pub struct RelayArgs {
+    #[arg(long, value_name = "ADDR", action = ArgAction::Append, num_args = 1,
+          help = "Local address to bind (default policy: loopback only)")]
+    pub listen: Vec<SocketAddr>,
+    #[arg(long, help = "Permit non-loopback listen addresses (prints a warning)")]
+    pub allow_non_loopback: bool,          // SEC-01 explicit opt-in
+}
