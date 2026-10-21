@@ -101,6 +101,19 @@ Plans:
 
 **Plans**: TBD
 
+## Three-OS Topology Watch Items
+
+Recorded 2026-10-21 by a pre-execution audit of all phase arrangements against D-05/D-06 (relay: cloud Linux x86_64 musl-static; daemon: corporate Mac arm64; client: home Windows 11 x64). Findings only — no requirement, decision, or locked string was found in conflict; these are inputs for the named phases' discuss/planning.
+
+- **Phase 1 (recorded decision):** the SEC-02 privileged-port error copy was made platform-neutral before execution — `<1024` rejection stays a uniform cross-OS policy (Windows has no privileged-port concept, but identical behavior on all three machines beats OS drift); the hint names both platforms while the unprivileged "choose a port in 1024..=65535" remedy still leads.
+- **Phase 2 (reachability note, no change):** direct-mode acceptance is fixture/CI-based — in the D-05 triangle the corp Mac cannot dial the NAT-ed home Win11, so direct mode is not exercisable on the real machines; real-machine traffic is the Phase 4 relay story. The pump→mux→relay order stays as-is (dependency-forced).
+- **Phase 2 (fixture portability):** the dual-hosts fixture must not require editing the system hosts file (admin on the Windows runner; fragile everywhere) — prefer per-side target strings or an in-process resolution trick; every behavior test must stay green on all three CI OSes.
+- **Phase 4 (key-file privacy wording):** CRYP-03's "0600 permissions" is a unix mode, and the client — a Windows box — is a static-keypair holder. Plan/implement it as 0600-class privacy (unix mode bits / Windows user-only ACL) with cfg-gated tests so Windows CI stays honest.
+- **Phase 4/5 (relay run evidence):** the musl relay artifact is currently only `file`-verified, never executed. From Phase 4, CI should also *run* the musl binary (a minimal boot-and-exit smoke on ubuntu), since the relay is the Linux deployment mainline.
+- **Phase 5 (release-artifact wording):** success criterion 3's "static musl binaries per target architecture" should read per-OS artifacts — musl-static relay, native Mach-O daemon, MSVC PE client; the ~500 KiB target applies to the musl artifact only (D-05: musl is Linux-only).
+- **Phase 5 (chaos/regression environment):** `tc` netem and `kill -9` are Linux idioms; pin the soak/chaos suite to the ubuntu runner (or use process-level fault injection) rather than extending it across the 3-OS matrix.
+- **Phase 5 discuss (open question — do not pre-decide):** OPS-02 covers systemd (relay/Linux) and launchd (daemon/macOS); there is no always-on story for the home Windows 11 client. Decide at Phase 5 discuss whether a Task Scheduler / service template enters v0.1.0 or is explicitly out of scope.
+
 ## Progress
 
 **Execution Order:**

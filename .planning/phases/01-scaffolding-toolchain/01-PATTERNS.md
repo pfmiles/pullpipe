@@ -161,7 +161,7 @@ impl Config {
         for m in &self.mappings {
             let p = m.listen.port();
             if p == 0 { return Err(ConfigError::Usage(format!("listen {}: port 0 is not valid", m.listen))); }
-            if p < 1024 { return Err(ConfigError::Usage(format!("listen address {} uses privileged port {p} (<1024). Choose a port in 1024..=65535, or run as root (not recommended; prefer an unprivileged user).", m.listen))); }
+            if p < 1024 { return Err(ConfigError::Usage(format!("listen address {} uses privileged port {p} (<1024). Choose a port in 1024..=65535, or run with elevated privileges (root on unix, administrator on Windows).", m.listen))); }
             if !m.listen.ip().is_loopback() && !self.allow_non_loopback {
                 return Err(ConfigError::Usage(format!("refusing to bind {}: non-loopback listen addresses require --allow-non-loopback (pullpipe defaults to loopback-only binding)", m.listen)));
             }
@@ -188,7 +188,7 @@ error: refusing to bind 0.0.0.0:5432: non-loopback listen addresses require --al
 warning: binding to non-loopback address 0.0.0.0:5432 — connections from other hosts will be
          accepted. Ensure only trusted networks can reach this port.
 error: listen address 127.0.0.1:80 uses privileged port 80 (<1024). Choose a port in
-       1024..=65535, or run as root (not recommended; prefer an unprivileged user).
+       1024..=65535, or run with elevated privileges (root on unix, administrator on Windows).
 ```
 
 - Opt-in flag is `--allow-non-loopback` (bool, default false, on `local` and `relay` — the two binding roles; L238). Uniform policy: the relay also requires it for a public bind — no role carve-outs in v0.1.0 (L386).
