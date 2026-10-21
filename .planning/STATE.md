@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 01
 current_phase_name: Scaffolding & Toolchain
 status: executing
-stopped_at: Completed 01-01-PLAN.md
-last_updated: "2026-10-21T10:07:08.877Z"
+stopped_at: Completed 01-02-PLAN.md
+last_updated: "2026-10-21T16:12:44.389Z"
 last_activity: 2026-10-21
 last_activity_desc: Phase 01 execution started
-state_head: cb71dd6bb658cb3bb9f9aafde8b1255c07e9cdbf
+state_head: 23851f544c953f1c33e0990157e595e2f3fd1eeb
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 4
-  completed_plans: 1
+  completed_plans: 2
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-10-20)
 ## Current Position
 
 Phase: 01 (Scaffolding & Toolchain) — EXECUTING
-Plan: 2 of 4
+Plan: 3 of 4
 Status: Ready to execute
 Last activity: 2026-10-21 — Phase 01 execution started
 
@@ -58,6 +58,7 @@ Progress: [░░░░░░░░░░] 0%
 | Plan | Duration | Tasks | Files |
 |------|----------|-------|-------|
 | Phase 01 P01-01 | 20 | 4 tasks | 13 files |
+| Phase 01 P01-02 | 10 min | 3 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -70,6 +71,7 @@ Recent decisions affecting current work:
 - [Phase 1]: yamux 0.14.1 (D4) and Noise `XXpsk0`/`KK` pattern constants to be pinned by the scaffold spike before M1/M2 planning finalizes.
 - [Phase 01]: Task 1 resolved contract-as-locked: v0.1.0 CLI+config contract implemented byte-for-byte from 01-CONTEXT.md (D-01 dual flag/TOML surface flags-replace-TOML, D-02 repeatable --listen/--target pairs, D-04 PULLPIPE_CONFIG + XDG/APPDATA default, D-09 English-only copy)
 - [Phase 01]: Relay validates --listen through the same policy checks as local (uniform SEC-01/SEC-02); relay/remote take CLI args only this phase; rust-toolchain.toml pins 1.85 and rustup auto-installed 1.85.1
+- [Phase 01]: 01-02 shipped the 12-test behavioral net with the exact VALIDATION.md filter names; spawn-based suites are locally red by the host security supervisor (SIGKILL rc 9) — user approved local-red/CI-green (option 2), the 3-OS GitHub Actions CI from 01-03 is the definitive run; toml 1.1.8 documents parse via toml::from_str
 
 ### Pending Todos
 
@@ -93,6 +95,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-10-21T10:07:08.853Z
-Stopped at: Completed 01-01-PLAN.md
+Last session: 2026-10-21T16:12:44.366Z
+Stopped at: Completed 01-02-PLAN.md
 Resume file: None
