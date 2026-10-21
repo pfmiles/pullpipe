@@ -6,7 +6,7 @@
     {
       "number": "1",
       "name": "Scaffolding & Toolchain",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "2",
@@ -30,9 +30,9 @@
     }
   ],
   "next": {
-    "command": "/gsd:progress --next",
-    "label": "Advance to the next step",
-    "reason": "Phase 01 of 5 · executing"
+    "command": "/gsd:verify-work",
+    "label": "Re-verify work",
+    "reason": "Recent verification failed — re-verify or debug"
   },
-  "updated_at": "2026-10-21T10:07:00.739Z"
+  "updated_at": "2026-10-21T16:12:42.935Z"
 }
