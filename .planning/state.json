@@ -1,0 +1,38 @@
+{
+  "contract": "1.0.0",
+  "flavor": "core",
+  "milestone": "v0.1.0",
+  "phases": [
+    {
+      "number": "1",
+      "name": "Scaffolding & Toolchain",
+      "status": "pending"
+    },
+    {
+      "number": "2",
+      "name": "Direct Mode (M0)",
+      "status": "pending"
+    },
+    {
+      "number": "3",
+      "name": "Multiplexing & Concurrency (M1)",
+      "status": "pending"
+    },
+    {
+      "number": "4",
+      "name": "Relay + Pairing + Crypto + Reconnect (M2)",
+      "status": "pending"
+    },
+    {
+      "number": "5",
+      "name": "Polish (M3)",
+      "status": "pending"
+    }
+  ],
+  "next": {
+    "command": "/gsd:progress --next",
+    "label": "Advance to the next step",
+    "reason": "Phase 1 of 5 · executing"
+  },
+  "updated_at": "2026-10-21T08:38:06.868Z"
+}
