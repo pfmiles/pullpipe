@@ -23,6 +23,8 @@ pub async fn run(args: RelayArgs) -> Result<(), ConfigError> {
         .await
         .map_err(|e| ConfigError::Runtime(format!("failed to bind {listen}: {e}")))?;
     tracing::info!("relay listening on {listen}");
+    #[allow(clippy::never_loop)]
+    // Phase 2 adds the accept/pump arm here; Ctrl-C is the only arm today
     loop {
         tokio::select! {
             // Phase 2 inserts the accept/pump arm here; keep the listener decoupled from

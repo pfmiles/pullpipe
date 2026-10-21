@@ -21,6 +21,8 @@ pub async fn run(config: Config) -> Result<(), ConfigError> {
         .await
         .map_err(|e| ConfigError::Runtime(format!("failed to bind {}: {e}", mapping.listen)))?;
     tracing::info!("listening on {} -> {}", mapping.listen, mapping.target);
+    #[allow(clippy::never_loop)]
+    // Phase 2 adds the accept/pump arm here; Ctrl-C is the only arm today
     loop {
         tokio::select! {
             // Phase 2 inserts the accept/pump arm here; keep the listener decoupled from

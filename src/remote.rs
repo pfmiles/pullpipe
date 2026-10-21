@@ -10,6 +10,8 @@ pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
         "remote role started (connect target {}); waiting for Ctrl-C",
         args.connect
     );
+    #[allow(clippy::never_loop)]
+    // Phase 2 adds the dial/pump arm here; Ctrl-C is the only arm today
     loop {
         tokio::select! {
             // Phase 2 inserts the dial/pump arm here; keep the tunnel lifetime decoupled

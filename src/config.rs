@@ -186,3 +186,142 @@ fn default_config_path() -> Result<PathBuf, ConfigError> {
         })?;
     Ok(dir.join("pullpipe").join("config.toml"))
 }
+
+#[cfg(test)]
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(test)]
+fn temp_toml_path(name: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "pullpipe-test-{name}-{}-{nanos}.toml",
+        std::process::id()
+    ))
+}
+
+#[cfg(test)]
+fn empty_args() -> LocalArgs {
+    LocalArgs {
+        listen: vec![],
+        target: vec![],
+        allow_non_loopback: false,
+        config: None,
+    }
+}
+
+#[test]
+fn n_mappings_flag_and_toml() {
+    // CLI flags: 3 repeated pairs, modeled and kept in declaration order (D-03).
+    let args = LocalArgs {
+        listen: vec![
+            "127.0.0.1:1024".parse().unwrap(),
+            "127.0.0.1:1025".parse().unwrap(),
+            "127.0.0.1:1026".parse().unwrap(),
+        ],
+        target: vec![
+            TargetAddr::parse_str("db.internal:5432").unwrap(),
+            TargetAddr::parse_str("db.internal:5433").unwrap(),
+            TargetAddr::parse_str("db.internal:5434").unwrap(),
+        ],
+        ..empty_args()
+    };
+    let cfg = Config::resolve(&args).expect("3 flag pairs resolve");
+    assert_eq!(cfg.mappings.len(), 3);
+    for (i, expect_port) in [1024u16, 1025, 1026].iter().enumerate() {
+        assert_eq!(cfg.mappings.0[i].listen.port(), *expect_port);
+        assert_eq!(
+            cfg.mappings.0[i].target,
+            TargetAddr::parse_str(&format!("db.internal:{}", *expect_port + 4408)).unwrap()
+        );
+    }
+
+    // TOML: 2 entries, order preserved, mapping[0] equals entry 0.
+    let path = temp_toml_path("n-mappings");
+    std::fs::write(
+            &path,
+            "allow_non_loopback = false\n\n[[mappings]]\nlisten = \"127.0.0.1:2048\"\ntarget = \"one.internal:1111\"\n\n[[mappings]]\nlisten = \"127.0.0.1:2049\"\ntarget = \"two.internal:2222\"\n",
+        )
+        .unwrap();
+    let toml_args = LocalArgs {
+        config: Some(path.clone()),
+        ..empty_args()
+    };
+    let from_toml = Config::resolve(&toml_args).expect("TOML config resolves");
+    assert_eq!(from_toml.mappings.len(), 2);
+    assert_eq!(
+        from_toml.mappings.0[0].listen,
+        "127.0.0.1:2048".parse().unwrap()
+    );
+    assert_eq!(
+        from_toml.mappings.0[0].target,
+        TargetAddr::parse_str("one.internal:1111").unwrap()
+    );
+    assert_eq!(
+        from_toml.mappings.0[1].listen,
+        "127.0.0.1:2049".parse().unwrap()
+    );
+    assert_eq!(
+        from_toml.mappings.0[1].target,
+        TargetAddr::parse_str("two.internal:2222").unwrap()
+    );
+    assert!(!from_toml.allow_non_loopback);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn precedence_flags_replace_toml() {
+    // D-01: a mapping flag present + a config path pointing at a file that would
+    // hard-error (it does not exist) ⇒ flags-only; the TOML is never consulted.
+    let missing = temp_toml_path("never-read");
+    let args = LocalArgs {
+        listen: vec!["127.0.0.1:1024".parse().unwrap()],
+        target: vec![TargetAddr::parse_str("db.internal:5432").unwrap()],
+        config: Some(missing),
+        ..empty_args()
+    };
+    let cfg = Config::resolve(&args).expect("flags replace TOML — no merge, no read");
+    assert_eq!(cfg.mappings.len(), 1);
+    assert_eq!(cfg.mappings.0[0].target.host, "db.internal");
+
+    // Dangling single flag ⇒ usage error naming both flags.
+    let dangling = LocalArgs {
+        listen: vec!["127.0.0.1:1024".parse().unwrap()],
+        ..empty_args()
+    };
+    let err = Config::resolve(&dangling).expect_err("dangling --listen is a usage error");
+    assert!(err.is_usage());
+    let msg = err.to_string();
+    assert!(
+        msg.contains("--listen") && msg.contains("--target"),
+        "usage error names both flags: {msg}"
+    );
+}
+
+#[test]
+fn strict_toml_rejects_unknown_field() {
+    let path = temp_toml_path("typo");
+    std::fs::write(
+            &path,
+            "allow_non_loopback = false\n\n[[mappings]]\nlistne = \"127.0.0.1:2048\"\ntarget = \"db.internal:5432\"\n",
+        )
+        .unwrap();
+    let args = LocalArgs {
+        config: Some(path.clone()),
+        ..empty_args()
+    };
+    let err = Config::resolve(&args).expect_err("typo field must be rejected");
+    assert!(err.is_usage());
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&path.display().to_string()),
+        "error names the config file path: {msg}"
+    );
+    assert!(
+        msg.to_lowercase().contains("line"),
+        "error carries a line number: {msg}"
+    );
+    let _ = std::fs::remove_file(&path);
+}
