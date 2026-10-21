@@ -1,0 +1,31 @@
+{
+  "version": "1.0",
+  "timestamp": "2026-10-21T10:11:30.757Z",
+  "phase": "01",
+  "phase_name": "Scaffolding & Toolchain",
+  "phase_dir": ".planning/phases/01-scaffolding-toolchain",
+  "plan": "01-02",
+  "task": 1,
+  "total_tasks": 3,
+  "status": "paused",
+  "completed_tasks": [
+    {"id": "plan-01-01", "name": "Walking Skeleton (4/4 tasks)", "status": "done", "commit": "a9f1db2"}
+  ],
+  "remaining_tasks": [
+    {"id": "plan-01-02", "name": "Behavioral Validation (3 tasks)", "status": "not_started", "progress": "executor interrupted during initial required-reading, before any file write or commit — dispatch again to run it"},
+    {"id": "plan-01-03", "name": "CI Build Matrix + README (2 tasks)", "status": "not_started"},
+    {"id": "plan-01-04", "name": "yamux/snow Spike (3 tasks)", "status": "not_started"}
+  ],
+  "blockers": [],
+  "async_jobs": [],
+  "human_actions_pending": [],
+  "decisions": [
+    {"decision": "Checkpoint 01-01/T1 resolved: contract-as-locked (D-01/D-02/D-04/D-09 implemented exactly as locked)", "rationale": "user confirmed; the only checkpoint in the phase", "phase": "01"},
+    {"decision": "Execution mode on this DSH host: SEQUENTIAL executors on the main working tree (no harness worktree isolation exists) — every wave plan serializes", "rationale": "fail-closed: parallel subagents on one tree would race git index", "phase": "01"},
+    {"decision": "git.allow_default_branch_commits: true in .planning/config.json (commit 5b507a3)", "rationale": "branching strategy 'none' + protected main; the executor HEAD assertion requires this override", "phase": "01"},
+    {"decision": ".gitignore carries /target plus .planning/milestone.lock (orchestrator-declared deviation, documented in 01-01-SUMMARY.md)", "rationale": "engine runtime lock artifact must not pollute git status", "phase": "01"}
+  ],
+  "uncommitted_files": [],
+  "next_action": "Re-issue /gsd-execute-phase 1 — discovery skips summarized 01-01 and resumes Wave 2 at 01-02; dispatch 01-02 → 01-03 → 01-04 strictly one at a time, then wave gates + phase verification.",
+  "context_notes": "Wave 2/2 in progress, plan 01-02 dispatched but interrupted during initial reading (zero changes). Wave-1 post-gates all green (build/test/schema-drift/codebase-drift/ui). After wave 2: post-merge build+test gate, wave-post capability gates, then phase verification (verify-phase-goal) and update_roadmap. Toolchain 1.85.1 installed via rustup; zig/cargo-zigbuild NOT yet installed (01-03 installs them via brew per RESEARCH recipe)."
+}
