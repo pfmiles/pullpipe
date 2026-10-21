@@ -62,10 +62,19 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Role {
     /// Maps a remote TCP service onto a local 127.0.0.1 port.
+    #[command(
+        after_help = "EXAMPLES:\n  pullpipe local --listen 127.0.0.1:5432 --target db.internal:5432\n\nSECURITY DEFAULTS:\n  - Binds default to loopback-only; use --allow-non-loopback to expose to other hosts.\n  - Ports below 1024 are rejected at startup."
+    )]
     Local(LocalArgs),
     /// Runs next to the service to expose; dials the target and forwards bytes.
+    #[command(
+        after_help = "EXAMPLES:\n  pullpipe remote --connect 192.168.1.20:9000\n\nSECURITY DEFAULTS:\n  - Binds default to loopback-only; use --allow-non-loopback to expose to other hosts.\n  - Ports below 1024 are rejected at startup."
+    )]
     Remote(RemoteArgs),
     /// Runs the dumb relay that splices two encrypted tunnels together.
+    #[command(
+        after_help = "EXAMPLES:\n  pullpipe relay --listen 0.0.0.0:9000 --allow-non-loopback\n\nSECURITY DEFAULTS:\n  - Binds default to loopback-only; use --allow-non-loopback to expose to other hosts.\n  - Ports below 1024 are rejected at startup."
+    )]
     Relay(RelayArgs),
 }
 
