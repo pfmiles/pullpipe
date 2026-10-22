@@ -19,6 +19,17 @@
 //!   (`on_drop_stream`); the peer reads EOF (`// stream has been reset`) and its
 //!   next write fails with `io::ErrorKind::WriteZero` (T2) — FIN≠RST observable
 //!   at the pipeline level (src/connection/stream.rs:207,355).
+//!
+//! snow idioms (source-verified against snow v0.10.0 — RESEARCH.md Pattern 7):
+//! - Fully synchronous — called directly inside the async test bodies, no
+//!   spawn_blocking.
+//! - `Noise_XXpsk0_25519_ChaChaPoly_BLAKE2s` (first contact, 3 messages) and
+//!   `Noise_KK_25519_ChaChaPoly_BLAKE2s` (reconnect on persisted statics, 2
+//!   messages) both handshake to `TransportState`.
+//! - Framing: u16 big-endian length prefix via `to_be_bytes` — a complete
+//!   frame header because `MAXMSGLEN == 65535 == u16::MAX`; buffers are
+//!   `MAXMSGLEN`-sized and every read/write is sliced by the returned `usize`,
+//!   never the buffer capacity.
 
 #[cfg(test)]
 use futures::StreamExt;
@@ -27,9 +38,13 @@ use futures::channel::mpsc;
 #[cfg(test)]
 use futures::future::poll_fn;
 #[cfg(test)]
+use snow::params::NoiseParams;
+#[cfg(test)]
+use snow::{Builder, HandshakeState};
+#[cfg(test)]
 use std::io;
 #[cfg(test)]
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 #[cfg(test)]
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 #[cfg(test)]
@@ -47,6 +62,22 @@ const MAX_NUM_STREAMS: usize = 16;
 /// = 4 MiB; the plan's 8 MiB clears it with headroom).
 #[cfg(test)]
 const CONNECTION_RX_WINDOW: Option<usize> = Some(8 * 1024 * 1024);
+
+/// Constant Noise prologue for domain separation (RESEARCH Pattern 7).
+#[cfg(test)]
+const NOISE_PROLOGUE: &[u8] = b"pullpipe-v1";
+
+/// 32-byte pairing secret for the psk0 slot — it mixes into the chain key and
+/// NEVER crosses the wire (RESEARCH Code Example 6).
+#[cfg(test)]
+const PAIRING_PSK: [u8; 32] = [0x24u8; 32];
+
+/// snow's per-message cap, `MAXMSGLEN = 65535` (source-verified: snow v0.10.0
+/// src/constants.rs). The `snow::constants` module is PRIVATE in 0.10.0, so the
+/// spike pins the exact value locally; `spike_u16_be_frame_max` asserts it, and
+/// all buffers are sized to it (RESEARCH Pattern 7).
+#[cfg(test)]
+const MAXMSGLEN: usize = 65535;
 
 /// The spike's explicit client-side Configuration. The 0.13-era field names
 /// (`receive_window`, `max_buffer_size`, `window_update_mode`) do not exist in
@@ -234,6 +265,315 @@ fn spike_deps_are_dev_only() {
             "{name} must be pinned in [dev-dependencies]"
         );
     }
+}
+
+// ─────────────────────────── snow 0.10.0 half ────────────────────────────
+
+/// Writes a u16 big-endian length prefix followed by the bytes. The u16 header
+/// is a COMPLETE frame header because snow caps every message at
+/// `MAXMSGLEN = 65535` (u16 capacity) — this pump is the seed of Phase 4's
+/// length-delimited transport (RESEARCH Pattern 7).
+#[cfg(test)]
+async fn frame_write<W>(w: &mut W, buf: &[u8]) -> io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    let len = (buf.len() as u16).to_be_bytes();
+    w.write_all(&len).await?;
+    w.write_all(buf).await?;
+    Ok(())
+}
+
+/// Reads a u16 big-endian length prefix, then exactly that many payload bytes
+/// into `into` (resized); returns the payload length.
+#[cfg(test)]
+async fn frame_read<R>(r: &mut R, into: &mut Vec<u8>) -> io::Result<usize>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut len = [0u8; 2];
+    r.read_exact(&mut len).await?;
+    let n = u16::from_be_bytes(len) as usize;
+    into.resize(n, 0);
+    r.read_exact(into).await?;
+    Ok(n)
+}
+
+/// Pure encoder mirroring `frame_write`, so the test can assert the exact
+/// on-wire length prefix produced by `to_be_bytes`.
+#[cfg(test)]
+fn frame_encode(buf: &[u8]) -> Vec<u8> {
+    let len = (buf.len() as u16).to_be_bytes();
+    let mut out = Vec::with_capacity(2 + buf.len());
+    out.extend_from_slice(&len);
+    out.extend_from_slice(buf);
+    out
+}
+
+/// Alternates `write_message`/`read_message` over the u16-BE framed duplex
+/// halves until BOTH handshakes report finished (3 messages for XXpsk0, 2 for
+/// KK). snow is fully synchronous — called directly in the async body, no
+/// spawn_blocking (RESEARCH Pattern 7).
+#[cfg(test)]
+async fn pump_handshake(
+    initiator: &mut HandshakeState,
+    responder: &mut HandshakeState,
+    w_i: &mut (impl AsyncWrite + Unpin),
+    r_i: &mut (impl AsyncRead + Unpin),
+    w_r: &mut (impl AsyncWrite + Unpin),
+    r_r: &mut (impl AsyncRead + Unpin),
+) {
+    let mut out = vec![0u8; MAXMSGLEN];
+    let mut incoming = vec![0u8; MAXMSGLEN];
+
+    // Message 1 is always initiator → responder.
+    let n = initiator
+        .write_message(&[], &mut out)
+        .expect("initiator writes handshake message 1");
+    frame_write(w_i, &out[..n]).await.expect("send message 1");
+
+    loop {
+        if !responder.is_handshake_finished() {
+            let len = frame_read(r_r, &mut incoming)
+                .await
+                .expect("responder reads a frame");
+            responder
+                .read_message(&incoming[..len], &mut out)
+                .expect("responder reads handshake message");
+            if !responder.is_handshake_finished() {
+                let n = responder
+                    .write_message(&[], &mut out)
+                    .expect("responder writes handshake message");
+                frame_write(w_r, &out[..n])
+                    .await
+                    .expect("send responder message");
+            }
+        }
+        if !initiator.is_handshake_finished() {
+            let len = frame_read(r_i, &mut incoming)
+                .await
+                .expect("initiator reads a frame");
+            initiator
+                .read_message(&incoming[..len], &mut out)
+                .expect("initiator reads handshake message");
+            if !initiator.is_handshake_finished() {
+                let n = initiator
+                    .write_message(&[], &mut out)
+                    .expect("initiator writes handshake message");
+                frame_write(w_i, &out[..n])
+                    .await
+                    .expect("send initiator message");
+            }
+        }
+        if initiator.is_handshake_finished() && responder.is_handshake_finished() {
+            break;
+        }
+    }
+}
+
+/// First contact: snow 0.10.0 accepts `Noise_XXpsk0_25519_ChaChaPoly_BLAKE2s`,
+/// completes the 3-message psk0 handshake to TransportState, captures the
+/// remote static for later KK reconnects, and round-trips a transport payload
+/// byte-for-byte (RESEARCH Pattern 7 / Code Example 6).
+#[tokio::test]
+async fn spike_noise_xxpsk0_first_contact() {
+    // This parse succeeding at setup IS the acceptance evidence for the locked
+    // first-contact pattern constant.
+    let params: NoiseParams = "Noise_XXpsk0_25519_ChaChaPoly_BLAKE2s"
+        .parse()
+        .expect("snow 0.10.0 must accept the locked XXpsk0 pattern string");
+
+    // generate_keypair borrows the builder (`&self`) — the builder stays usable.
+    let b = || Builder::new(params.clone());
+    let kp_i = b().generate_keypair().expect("initiator static");
+    let kp_r = b().generate_keypair().expect("responder static");
+
+    let mut hs_i = b()
+        .prologue(NOISE_PROLOGUE)
+        .expect("set prologue")
+        .psk(0, &PAIRING_PSK)
+        .expect("set psk0")
+        .local_private_key(&kp_i.private)
+        .expect("initiator local static")
+        .build_initiator()
+        .expect("XXpsk0 initiator builds");
+    let mut hs_r = b()
+        .prologue(NOISE_PROLOGUE)
+        .expect("set prologue")
+        .psk(0, &PAIRING_PSK)
+        .expect("set psk0")
+        .local_private_key(&kp_r.private)
+        .expect("responder local static")
+        .build_responder()
+        .expect("XXpsk0 responder builds");
+
+    let (wire_a, wire_b) = tokio::io::duplex(WIRE_CAPACITY);
+    let (mut r_i, mut w_i) = tokio::io::split(wire_a);
+    let (mut r_r, mut w_r) = tokio::io::split(wire_b);
+
+    pump_handshake(&mut hs_i, &mut hs_r, &mut w_i, &mut r_i, &mut w_r, &mut r_r).await;
+
+    assert!(
+        hs_i.is_handshake_finished(),
+        "XXpsk0 = 3 messages; initiator must finish"
+    );
+    assert!(
+        hs_r.is_handshake_finished(),
+        "XXpsk0 = 3 messages; responder must finish"
+    );
+
+    // First contact reveals the responder static — persisted for KK reconnects.
+    let their_static = hs_i
+        .get_remote_static()
+        .expect("XXpsk0 must reveal the remote static");
+    assert_eq!(
+        their_static,
+        kp_r.public.as_slice(),
+        "captured static must be the responder's public key"
+    );
+
+    let mut t_i = hs_i.into_transport_mode().expect("initiator transport");
+    let mut t_r = hs_r.into_transport_mode().expect("responder transport");
+
+    // Transport round-trip, byte-for-byte, using the returned usize lengths.
+    let payload = b"first-contact payload";
+    let mut frame = vec![0u8; MAXMSGLEN];
+    let n = t_i
+        .write_message(payload, &mut frame)
+        .expect("transport write");
+    frame_write(&mut w_i, &frame[..n])
+        .await
+        .expect("send ciphertext");
+    let mut wire = vec![0u8; MAXMSGLEN];
+    let len = frame_read(&mut r_r, &mut wire).await.expect("read frame");
+    let mut plain = vec![0u8; MAXMSGLEN];
+    let m = t_r
+        .read_message(&wire[..len], &mut plain)
+        .expect("transport read");
+    assert_eq!(&plain[..m], payload);
+}
+
+/// Reconnect: `Noise_KK_25519_ChaChaPoly_BLAKE2s` handshakes over persisted
+/// statics (`local_private_key` + `remote_public_key` on BOTH sides), its
+/// 2-message flux completes to TransportState, and a payload round-trips.
+/// KK requires pre-known remote statics — snow enforces this at build time
+/// with `Error::Prereq(RemotePublicKey)` (RESEARCH Pattern 7).
+#[tokio::test]
+async fn spike_noise_kk_reconnect() {
+    let params: NoiseParams = "Noise_KK_25519_ChaChaPoly_BLAKE2s"
+        .parse()
+        .expect("snow 0.10.0 must accept the locked KK reconnect pattern string");
+
+    // The persisted statics produced at first contact.
+    let b = || Builder::new(params.clone());
+    let kp_i = b().generate_keypair().expect("initiator static");
+    let kp_r = b().generate_keypair().expect("responder static");
+
+    // Build-time prerequisite enforcement: KK without a pre-known remote
+    // static must fail with the Prereq error, on either side.
+    let prereq = b()
+        .local_private_key(&kp_i.private)
+        .expect("set local static")
+        .build_initiator();
+    assert!(
+        matches!(
+            prereq,
+            Err(snow::Error::Prereq(
+                snow::error::Prerequisite::RemotePublicKey
+            ))
+        ),
+        "KK initiator without a remote static must fail with Error::Prereq(RemotePublicKey)"
+    );
+
+    let mut hs_i = b()
+        .prologue(NOISE_PROLOGUE)
+        .expect("set prologue")
+        .local_private_key(&kp_i.private)
+        .expect("initiator persisted static")
+        .remote_public_key(&kp_r.public)
+        .expect("initiator learned remote static")
+        .build_initiator()
+        .expect("KK initiator builds on persisted statics");
+    let mut hs_r = b()
+        .prologue(NOISE_PROLOGUE)
+        .expect("set prologue")
+        .local_private_key(&kp_r.private)
+        .expect("responder persisted static")
+        .remote_public_key(&kp_i.public)
+        .expect("responder learned remote static")
+        .build_responder()
+        .expect("KK responder builds on persisted statics");
+
+    let (wire_a, wire_b) = tokio::io::duplex(WIRE_CAPACITY);
+    let (mut r_i, mut w_i) = tokio::io::split(wire_a);
+    let (mut r_r, mut w_r) = tokio::io::split(wire_b);
+
+    pump_handshake(&mut hs_i, &mut hs_r, &mut w_i, &mut r_i, &mut w_r, &mut r_r).await;
+
+    assert!(
+        hs_i.is_handshake_finished() && hs_r.is_handshake_finished(),
+        "KK = 2 messages; both sides must finish"
+    );
+
+    let mut t_i = hs_i.into_transport_mode().expect("KK initiator transport");
+    let mut t_r = hs_r.into_transport_mode().expect("KK responder transport");
+
+    let payload = b"reconnect payload";
+    let mut frame = vec![0u8; MAXMSGLEN];
+    let n = t_i
+        .write_message(payload, &mut frame)
+        .expect("transport write");
+    frame_write(&mut w_i, &frame[..n])
+        .await
+        .expect("send ciphertext");
+    let mut wire = vec![0u8; MAXMSGLEN];
+    let len = frame_read(&mut r_r, &mut wire).await.expect("read frame");
+    let mut plain = vec![0u8; MAXMSGLEN];
+    let m = t_r
+        .read_message(&wire[..len], &mut plain)
+        .expect("transport read");
+    assert_eq!(&plain[..m], payload);
+}
+
+/// The u16-BE frame header is complete: a 256-byte message produces the exact
+/// bytes 0x01 0x00 (big-endian, via `to_be_bytes`) and a 65535-byte
+/// (MAXMSGLEN) message round-trips through `frame_read` intact.
+#[tokio::test]
+async fn spike_u16_be_frame_max() {
+    assert_eq!(
+        MAXMSGLEN, 65535,
+        "the u16 frame header's capacity rationale"
+    );
+
+    // 256 bytes → length prefix bytes must be 0x01 0x00 in that order.
+    let msg = vec![0xABu8; 256];
+    let framed = frame_encode(&msg);
+    assert_eq!(&framed[..2], &[0x01, 0x00], "u16 length must be big-endian");
+    assert_eq!(framed.len(), 2 + 256);
+
+    // A MAXMSGLEN (65535) message round-trips intact. The frame (2 + 65535
+    // bytes) cannot fit a single small duplex fill, so encode and decode run
+    // concurrently (tokio::join!) over a big-enough duplex.
+    let big: Vec<u8> = (0..=255u8).cycle().take(MAXMSGLEN).collect();
+    assert_eq!(big.len(), 65535);
+    let (wire_a, wire_b) = tokio::io::duplex(256 * 1024);
+    let (mut ar, mut aw) = tokio::io::split(wire_a);
+    let (mut br, mut bw) = tokio::io::split(wire_b);
+    let mut back = Vec::new();
+    let (sent, read) = tokio::join!(frame_write(&mut aw, &big), frame_read(&mut br, &mut back),);
+    sent.expect("write 65535-byte frame");
+    read.expect("read 65535-byte frame");
+    assert_eq!(back, big, "65535-byte frame must round-trip intact");
+
+    // And the reverse direction through the same pump.
+    let mut back2 = Vec::new();
+    let (sent, read) = tokio::join!(frame_write(&mut bw, &big), frame_read(&mut ar, &mut back2),);
+    sent.expect("write reverse frame");
+    read.expect("read reverse frame");
+    assert_eq!(
+        back2, big,
+        "reverse-direction 65535-byte frame must round-trip"
+    );
 }
 
 /// The example target exists so its `#[test]`s ride `cargo test --all-targets`
