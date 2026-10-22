@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 01
 current_phase_name: Scaffolding & Toolchain
 status: executing
-stopped_at: Completed 01-02-PLAN.md
-last_updated: "2026-10-21T16:12:44.389Z"
+stopped_at: Completed 01-03-PLAN.md
+last_updated: "2026-10-22T02:54:13.250Z"
 last_activity: 2026-10-21
 last_activity_desc: Phase 01 execution started
-state_head: 23851f544c953f1c33e0990157e595e2f3fd1eeb
+state_head: 62f8827bf39bf423e7b0735a767eeeec500a7dac
 progress:
   total_phases: 5
   completed_phases: 0
   total_plans: 4
-  completed_plans: 2
+  completed_plans: 3
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-10-20)
 ## Current Position
 
 Phase: 01 (Scaffolding & Toolchain) — EXECUTING
-Plan: 3 of 4
+Plan: 4 of 4
 Status: Ready to execute
 Last activity: 2026-10-21 — Phase 01 execution started
 
@@ -59,6 +59,7 @@ Progress: [░░░░░░░░░░] 0%
 |------|----------|-------|-------|
 | Phase 01 P01-01 | 20 | 4 tasks | 13 files |
 | Phase 01 P01-02 | 10 min | 3 tasks | 4 files |
+| Phase 01 P01-03 | 15 min | 2 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -72,6 +73,7 @@ Recent decisions affecting current work:
 - [Phase 01]: Task 1 resolved contract-as-locked: v0.1.0 CLI+config contract implemented byte-for-byte from 01-CONTEXT.md (D-01 dual flag/TOML surface flags-replace-TOML, D-02 repeatable --listen/--target pairs, D-04 PULLPIPE_CONFIG + XDG/APPDATA default, D-09 English-only copy)
 - [Phase 01]: Relay validates --listen through the same policy checks as local (uniform SEC-01/SEC-02); relay/remote take CLI args only this phase; rust-toolchain.toml pins 1.85 and rustup auto-installed 1.85.1
 - [Phase 01]: 01-02 shipped the 12-test behavioral net with the exact VALIDATION.md filter names; spawn-based suites are locally red by the host security supervisor (SIGKILL rc 9) — user approved local-red/CI-green (option 2), the 3-OS GitHub Actions CI from 01-03 is the definitive run; toml 1.1.8 documents parse via toml::from_str
+- [Phase 01]: 01-03 user-authorized toolchain remediation: brew cargo-zigbuild formula drifted to 0.24.0 -> crates.io cargo install cargo-zigbuild@0.23.4 --locked; brew zig 0.17.0 repaired via brew install llvm@22 (configured mirror, first retry); pairing verified zig 0.17.0 + cargo-zigbuild 0.23.4
 
 ### Pending Todos
 
@@ -95,6 +97,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-10-21T16:12:44.366Z
-Stopped at: Completed 01-02-PLAN.md
+Last session: 2026-10-22T02:54:02.427Z
+Stopped at: Completed 01-03-PLAN.md
 Resume file: None
