@@ -58,7 +58,8 @@ pullpipe 是一个独立极简的透明 TCP 端口转发器(单用户 CLI 工具
 | D1:独立极简实现,不与大系统协议同源 | 体量小、不背大方案全部不变量;合并成本只在协议帧一层 | — Pending |
 | D2:拓扑双模:直连 + 中继 | "是否需要中继"是部署形态而非架构分支;中继统一为哑角色 | — Pending |
 | D3:TCP-only;unix socket/O 为扩展位 | 本期限最小集;扩展成本低(远端 endpoint 加一类型,协议不动) | — Pending |
-| D4:传输先行 TCP + 现成 mux 库;QUIC 记演进项 | 实现快、生态成熟(rathole 同路线);QUIC 多流无队头阻塞,留作升级 | — Pending |
+| D4:传输先行 TCP + 现成 mux 库;QUIC 记演进项 | 实现快、生态成熟(rathole 同路线);QUIC 多流无队头阻塞,留作升级 | ✓ Good — pinned to yamux 0.14.1 (spike: half-close→FIN, reset→RST observably distinct under tokio; explicit Configuration) |
+| Noise constants: Noise_XXpsk0_25519_ChaChaPoly_BLAKE2s (first contact) + Noise_KK_25519_ChaChaPoly_BLAKE2s (reconnect on persisted statics); u16-BE framing, MAXMSGLEN 65535 | spike-verified handshakes to TransportState; snow 0.10.0, dev-dep only | ✓ Good |
 | 实现语言:Rust | 生态成熟、静态单二进制、内存可控利于流控上界;与 rathole 同路线 | — Pending |
 | Phases:M0–M3 直映 4 phases + Phase 0 脚手架 | 与蓝图 MVP 划分一致,依赖链清晰 | — Pending |
 | 单 milestone v0.1.0 覆盖全部 phases | 一次性的小工具开发,全部完成后归档 | — Pending |
