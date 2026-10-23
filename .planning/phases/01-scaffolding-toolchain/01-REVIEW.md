@@ -1,195 +1,156 @@
 ---
 phase: 01-scaffolding-toolchain
-reviewed: 2026-10-22T03:38:07Z
+reviewed: 2026-10-23T03:27:32Z
 depth: standard
-files_reviewed: 21
+files_reviewed: 2
 files_reviewed_list:
   - .gitattributes
   - .github/workflows/ci.yml
-  - .gitignore
-  - Cargo.lock
-  - Cargo.toml
-  - README.md
-  - examples/spike.rs
-  - rust-toolchain.toml
-  - rustfmt.toml
-  - src/cli.rs
-  - src/config.rs
-  - src/lib.rs
-  - src/local.rs
-  - src/logging.rs
-  - src/main.rs
-  - src/policy.rs
-  - src/relay.rs
-  - src/remote.rs
-  - tests/cli_surface.rs
-  - tests/profile.rs
-  - tests/security_policy.rs
 findings:
   critical: 0
-  warning: 2
-  info: 5
-  total: 7
+  warning: 3
+  info: 3
+  total: 6
 status: issues_found
 ---
 
-# Phase 01: Code Review Report
-
-**Reviewed:** 2026-10-22T03:38:07Z
-**Depth:** standard
-**Files Reviewed:** 21
-**Status:** issues_found
-
 ## Summary
 
-Adversarial standard-depth review of the 21 source files changed during Phase 01
-(scaffolding-toolchain), scoped from the orchestrated phase boundary `5b507a3..HEAD`
-(explicit file scope; identical to the evaluation-scope resolver's 21-file union, whose
-`status` was `degraded (no-task-commit-rows)` — the phase-range fallback matched the
-boundary-committed file set exactly).
+Incremental adversarial re-review of the two files changed since `0fdd2ce`
+(`.gitattributes`, `.github/workflows/ci.yml`), cross-checked against workspace
+context: `Cargo.toml`, `rustfmt.toml` (`newline_style = "Unix"`), the root
+`rust-toolchain.toml` (`channel = "1.85"`), and the git index eol state.
 
-High-level assessment: the phase delivers a clean, policy-first walking skeleton. The
-locked contracts were checked against their verbatim sources in `01-RESEARCH.md` /
-`01-PATTERNS.md` and hold: exact dependency pins (Cargo.lock matches Cargo.toml), the
-D-01 flags-replace-TOML precedence, the pure pre-bind SEC-01/SEC-02 `validate()` on both
-flag and TOML paths, D-08 dev-only spike crates, release-only profile flags, D-10
-logging-to-stderr with per-TTY ANSI, locked English error copy, and the CI shape
-(matrix + musl-static `file | grep 'statically linked'` gate).
+Both delta changes are genuine fixes, verified sound:
 
-No Critical findings. Two Warnings:
+- **`.gitattributes` `* text=auto eol=lf`** — correctly forces LF on checkout on all
+  three OS runners. This resolves the implied `windows-latest` failure mode: Git on
+  GitHub's Windows runners restores text files as CRLF by default, and with
+  `rustfmt.toml newline_style = "Unix"`, `cargo fmt --all -- --check` (ci.yml:16)
+  would then flag every file. `git ls-files --eol` confirms the index holds no CRLF
+  blobs and the tracked tree contains no binary assets, so `text=auto`'s content
+  sniffing cannot normalize/corrupt anything today.
+- **Static-link gate wording** — rustc now emits static-PIE binaries for musl targets,
+  which `file` on ubuntu-latest reports as "static-pie linked"; the old
+  `grep 'statically linked'` would have gone red without a code change. The widened
+  alternation covers both old and new `file` wording. Verified the gate still FAILS
+  when staticness is absent: `file` names dynamic executables
+  "dynamically linked, interpreter …", which matches neither alternative
+  ("dynamically" is not "statically"). No false-pass.
 
-1. `--allow-non-loopback` is silently discarded on the TOML-path (a user's explicit
-   opt-in flag is ignored when mappings come from a config file, producing a refusal
-   the flag was meant to authorize).
-2. The Ctrl-C select arms swallow registration errors, so on platforms/contexts where
-   Ctrl-C handling cannot be established (tokio documents Windows-without-console as
-   an error case) the role exits 0 immediately after startup — a silent early shutdown
-   for a daemon skeleton.
+Checklist results: shell quoting is safe (all run steps are static strings, no
+untrusted interpolation); the matrix + `fail-fast: false` job structure is correct;
+events are `push`/`pull_request` only — no `pull_request_target`, no secrets, no
+publish or cache-write surfaces; the `eol=lf`/rustfmt interplay is correct on all
+three runners. Remaining findings are robustness/maintainability grade (3 Warnings)
+plus 3 informational notes. No BLOCKER.
 
-Per the USER-approved environment decisions, none of the following were flagged: the
-local-red/CI-green spawn-suite limitation (host supervisor SIGKILL; CI definitive), and
-the documented toolchain substitutions (crates.io cargo-zigbuild 0.23.4, brew llvm@22
-repair, recorded in 01-03-SUMMARY.md). CI running `dtolnay/rust-toolchain@stable` was
-confirmed plan-locked (RESEARCH Code Example 4 / PATTERNS #6) and is not a finding.
+Findings recorded by the earlier full-scope report (e.g. the missing `--all-features`
+on the clippy step) remain recorded in `01-REVIEW-DISPOSITION.md` and are not
+duplicated here.
 
 ## Warnings
 
-### WR-01: `--allow-non-loopback` silently dropped when mappings come from TOML
+### WR-01: CI installs latest-stable while the repo pins 1.85 — CI and local builds validate different compilers
 
-**File:** `src/config.rs:66-89`
-**Issue:** `Config::resolve` honors `args.allow_non_loopback` only in the flags-present
-branch (line 85). When the user runs e.g.
-`pullpipe local --allow-non-loopback --config cfg.toml` and the TOML maps a
-non-loopback address, `flags_present` is false (no `--listen`/`--target`), so the file
-is read and `Config.allow_non_loopback` comes exclusively from the file's field.
-A TOML without `allow_non_loopback = true` then makes `validate()` return the
-"non-loopback listen addresses require --allow-non-loopback" usage error — even though
-the user explicitly passed the opt-in flag on the command line. The explicit
-security opt-in is silently discarded, which is confusing and surprising: the tool
-refuses an action the operator just authorized.
+**File:** `.github/workflows/ci.yml:12` (with 16–17; repo context `rust-toolchain.toml:2`, `Cargo.toml:5`)
+**Issue:** The musl job and the check matrix install the newest stable Rust via
+`dtolnay/rust-toolchain@stable`, while the repository itself pins
+`channel = "1.85"` in `rust-toolchain.toml` (and `rust-version = "1.85"` in
+`Cargo.toml`). The dtolnay action installs the requested toolchain, makes it the
+active one, and exports `RUSTUP_TOOLCHAIN` for subsequent steps; rustup resolves that
+environment variable with higher precedence than the repo's `rust-toolchain.toml`
+directory override — so CI does not run the pinned 1.85 toolchain, it runs whatever
+`stable` is on the runner that day. Consequences: (a) CI and local builds validate
+different compilers, so green CI is not evidence that the pinned 1.85 toolchain builds
+clean; (b) `cargo clippy --all-targets -- -D warnings` (line 17) and
+`cargo fmt --all -- --check` (line 16) are gates on a moving target — each new stable
+release can add lints or formatting differences and flip CI red with zero code
+changes, and past commits' CI results become non-reproducible. This very delta already
+demonstrated that drift class: newer rustc's static-PIE musl output broke the old
+`file` gate without any code change. (The earlier full-scope report recorded the
+`@stable` shape as plan-locked; the divergence from the repo's own
+`rust-toolchain.toml` pin remains a live robustness risk either way.)
+**Fix suggestion:** Make CI and local development use one toolchain, whichever side
+gives: either pin CI to the repo channel, e.g. keep the action but add
+`with: toolchain: "1.85"` (single source of truth = `rust-toolchain.toml`, MSRV 1.85),
+or drop the repo-level pin and deliberately adopt latest-stable everywhere. Record the
+decision in one place.
 
-**Fix:** Merge the CLI opt-in over the file value (fail-open only in the explicitly
-requested direction), or reject the combination explicitly. Merge is the least
-surprising:
+### WR-02: Actions referenced by mutable refs, not commit SHAs
 
-```rust
-let mut cfg = Self::from_config_file(args.config.as_deref())?;
-cfg.allow_non_loopback = cfg.allow_non_loopback || args.allow_non_loopback;
-Ok(cfg)
-```
+**File:** `.github/workflows/ci.yml:11,12,15`
+**Issue:** All three actions are pinned to mutable refs: `actions/checkout@v4` and
+`Swatinem/rust-cache@v2` are tags upstream may move (or a compromised account may
+replace), and `dtolnay/rust-toolchain@stable` is a branch updated on every stable Rust
+release — doubly mutable (the action code and its default toolchain both change). A
+supply-chain compromise or an accidentally broken upstream release would execute code
+in this repo's CI context. Mitigating factors here: the workflow exposes no secrets,
+no publish surface, and no untrusted input reaches any run step, so the blast radius
+is limited to CI misbehavior — hence WARNING, not BLOCKER.
+**Fix suggestion:** Pin each action to its immutable commit SHA with a version
+comment (e.g. `actions/checkout@<full-sha> # v4.x.y`), and rotate the SHAs
+deliberately (dependabot or a scheduled bump). Additionally, pin the toolchain
+channel as described in WR-01.
 
-(Or, matching D-01's philosophy, usage-error on the combination so both surfaces stay
-independently declarative — pick one and document it in 01-PATTERNS.md.)
+### WR-03: Redundant `rustup target add` duplicates the action's `targets` input
 
-### WR-02: Ctrl-C arms swallow registration errors → silent exit-0 right after bind
-
-**File:** `src/local.rs:27-35` (same seam in `src/relay.rs:28-38`, `src/remote.rs:15-25`)
-**Issue:** `_ = tokio::signal::ctrl_c()` ignores the future's `Result`. tokio documents
-that `ctrl_c()` resolves with an error when Ctrl-C handling cannot be set up (e.g.
-Windows processes without a console — a realistic context for a daemon-like tool started
-via service/SSH without an interactive terminal). In that case the select arm completes
-immediately, the loop breaks, `run` returns `Ok(())`, and `main` exits 0 — the role
-binds and instantly tears down (remote exits without ever doing anything). A silent
-early shutdown of a port forwarder is a real robustness defect, not a cosmetic one.
-
-**Fix:** Distinguish the error arm. Either hold indefinitely on signal-setup failure:
-
-```rust
-loop {
-    let Ok(()) = tokio::signal::ctrl_c().await else {
-        // ctrl_c() resolves with an error when the handler cannot be
-        // registered (tokio documents Windows-without-console as an error
-        // case). A daemon must not treat "no Ctrl-C available" as
-        // "shut down now" — fall back to waiting forever.
-        tracing::warn!("Ctrl-C handling unavailable; holding indefinitely");
-        std::future::pending::<()>().await;
-    };
-    break;
-}
-```
-
-or treat it as fatal: on `Err(e)`, return
-`Err(ConfigError::Runtime(format!("failed to register Ctrl-C handler: {e}")))` (exit
-code 1). The Phase-2 accept/pump arm will replace the loop body anyway; the seam that
-remains must keep this distinction.
+**File:** `.github/workflows/ci.yml:26` (interacting with line 25)
+**Issue:** The dtolnay action's `with: targets: x86_64-unknown-linux-musl` (line 25)
+already installs that target on the toolchain it just installed. Line 26 repeats the
+install as a bare `rustup target add`, which resolves against the *active* toolchain
+— on today's configuration an idempotent no-op that burns run time and misleads
+maintainers into thinking the target is only installed there. It is also a latent
+hazard: if toolchain activation ever changes (e.g. someone aligns CI with
+WR-01), this step silently applies to a different toolchain than the one `cargo build`
+will use.
+**Fix suggestion:** Delete line 26; keep `targets: x86_64-unknown-linux-musl` on the
+action step as the single install point.
 
 ## Info
 
-### IN-01: `anyhow` declared but unused in this phase
+### IN-01: Static-link gate verified correct — but coupled to `file` output wording
 
-**File:** `Cargo.toml:18`
-**Issue:** `anyhow = "=1.0.104"` is pinned but zero `.rs` files import it (verified by
-grep across the tree). The stack doc reserves it for M1+ binary-top-level contextual
-errors ("while dialing relay"), so this is a forward-purchase, not a leak.
-**Fix:** Drop it until Phase 2/3 wires `main`-level context (removes it from the build
-graph and Cargo.lock), or leave as-is and add a comment `# M1+: top-level error context`
-so the pin reads as intentional.
+**File:** `.github/workflows/ci.yml:29`
+**Issue:** Checked in both directions. The gate fails correctly when staticness is
+absent (`file` reports dynamic binaries as "dynamically linked, interpreter …", which
+matches neither alternative), and with the default `bash -e -o pipefail` shell the
+pipeline also fails if `file` itself errors (e.g. binary renamed). The delta's added
+`static-pie linked` alternative covers rustc's current static-PIE musl output while
+the original `statically linked` covers older `file` versions. Residual, non-blocking
+brittleness: the assertion depends on human-readable `file` wording, which can drift
+across runner-image rolls — which is exactly the drift this delta had to absorb.
+**Fix suggestion (optional hardening):** Assert the absence of a program interpreter
+instead of the presence of wording, e.g. `readelf -l target/.../release/pullpipe |
+grep -q INTERP && { echo 'binary is dynamic'; exit 1; }` (optionally complemented by
+`ldd` reporting "not a dynamic executable"), and/or pin the job to a named Ubuntu
+image version.
 
-### IN-02: CI clippy step lost `--all-features` from the locked CI shape
+### IN-02: `eol=lf` interplay verified correct on all three runners — forward caveats for future files
 
-**File:** `.github/workflows/ci.yml:17`
-**Issue:** RESEARCH Code Example 4 locks `cargo clippy --all-targets --all-features --
--D warnings`; the committed step runs `cargo clippy --all-targets -- -D warnings`.
-Harmless today (pullpipe declares no `[features]` table, so `--all-features` is a
-no-op), but future optional features (e.g. tokio-console dev feature) would escape the
-clippy gate.
-**Fix:** Restore the locked line: `cargo clippy --all-targets --all-features -- -D warnings`.
+**File:** `.gitattributes:1`
+**Issue:** `* text=auto eol=lf` is the right fix and is REQUIRED for CI stability
+given `rustfmt.toml newline_style = "Unix"`: without it, checkout on `windows-latest`
+restores CRLF and `cargo fmt --all -- --check` (ci.yml:16) fails on every file.
+Verified via `git ls-files --eol`: no blob in the index carries CRLF (`i/none`
+appears only for two files that simply lack a final newline), and the tracked tree
+contains no binary assets, so nothing in the current repo is corrupted by the
+normalization. Two forward caveats: (a) any future asset Git misdetects as text
+(NUL-free first kilobytes, low CR ratio, e.g. some images/fonts) would be
+LF-normalized on checkout — add explicit `binary` attributes when assets appear;
+(b) future Windows batch scripts (`.bat`/`.cmd`) would be forced to LF, which
+cmd.exe parses defectively (label/goto edge cases) — give those an `eol=crlf`
+exception.
+**Fix suggestion:** None required now; add per-suffix attributes as the repo grows.
 
-### IN-03: `frame_write` silently truncates length > 65535
+### IN-03: `musl-tools` install is anticipatory, not load-bearing (pure-Rust tree)
 
-**File:** `examples/spike.rs:281`
-**Issue:** `let len = (buf.len() as u16).to_be_bytes();` wraps a buffer larger than
-65535 into a wrong prefix (frame desync) instead of failing. Every current call site is
-bounded by `MAXMSGLEN`, so no test in this phase can hit it — but the file documents
-this pump as "the seed of Phase 4's length-delimited transport"; copy-forward without a
-guard would become a production framing bug.
-**Fix:** Make the bound explicit at the source before Phase 4 copies it:
-
-```rust
-let len = u16::try_from(buf.len()).expect("frame exceeds MAXMSGLEN (65535)").to_be_bytes();
-```
-
-### IN-04: `TargetAddr::parse_str` accepts an empty host
-
-**File:** `src/cli.rs:29-40`
-**Issue:** The `rsplit_once(':')` fallback accepts `--target ":5432"`, producing
-`TargetAddr { host: "", port: 5432 }`. The empty host only fails later (Phase-2 dial /
-remote resolution), far from the CLI surface where the mistake was made.
-**Fix:** Reject at parse time: `if host.is_empty() { return Err("expected HOST:PORT ...") }`
-(after `rsplit_once`, before constructing `Self`).
-
-### IN-05: `never_loop` seams are plan-mandated Phase-2 groundwork
-
-**File:** `src/local.rs:24-35` (also `src/relay.rs:26-37`, `src/remote.rs:13-24`)
-**Issue:** The `loop { tokio::select! { _ = ctrl_c() => break } }` shape with
-`#[allow(clippy::never_loop)]` is the locked RESEARCH Pattern-4 seam (Phase 2 inserts
-the accept/dial/pump arm without touching the shutdown arm) — recorded here so it is
-not re-reported by later reviewers as dead code.
-**Fix:** When Phase 2 lands the real arms, delete the `#[allow(clippy::never_loop)]`
-attributes (they exist only to keep clippy green on the single-arm skeletons).
-
----
-
-_Reviewed: 2026-10-22T03:38:07Z_
-_Reviewer: gsd-code-reviewer (in-session standard pass; external review CLI not configured)_
-_Depth: standard_
+**File:** `.github/workflows/ci.yml:27`
+**Issue:** The pinned dependency tree (`Cargo.toml`/`Cargo.lock`) is 100% pure Rust,
+and rustc links musl targets self-contained (no external `musl-gcc` needed) on the
+versions this pipeline runs. The `sudo apt-get update && apt-get install -y
+musl-tools` step (~20–30 s per run) only becomes necessary if a C-backed crate
+(ring/openssl/zstd) enters the dependency graph.
+**Fix suggestion:** Either drop the step now and re-add it with the first C-backed
+dependency, or keep it and add a one-line comment stating it is forward-reservation
+for C crates — the current bare step makes it look load-bearing when it is not.
