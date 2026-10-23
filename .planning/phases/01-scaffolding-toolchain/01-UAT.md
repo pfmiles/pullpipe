@@ -1,22 +1,14 @@
 ---
-status: testing
+status: complete
 phase: 01-scaffolding-toolchain
 source: [01-VERIFICATION.md]
 started: 2026-10-22T03:56:28.202Z
-updated: 2026-10-23T03:05:57.017Z
+updated: 2026-10-23T03:20:42.456Z
 ---
 
 ## Current Test
 
-number: 1
-name: GitHub Actions first push — 3-OS CI green
-expected: |
-  Push main to origin (git@github.com:pfmiles/pullpipe.git) and open the Actions run for
-  .github/workflows/ci.yml: the 3-OS `check` matrix (fmt --check → clippy -D warnings →
-  cargo test --all-targets on ubuntu / macos / windows) and the `musl-static` ubuntu job
-  (its `file … | grep -q 'statically linked'` gate) must all be green. This closes the
-  user-approved local-red/CI-green limitation (01-02-SUMMARY ## Environment Limitations).
-awaiting: none — user response received (all four CI legs green)
+[testing complete]
 
 ## Tests
 
