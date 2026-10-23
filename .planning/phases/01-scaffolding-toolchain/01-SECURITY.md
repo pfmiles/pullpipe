@@ -96,3 +96,11 @@ committed test contracts; none depends on the locally-red spawn suites.
 - [x] `status: verified` set in frontmatter
 
 **Approval:** verified 2026-10-22
+
+## Security Audit 2026-10-23
+
+| Metric | Count |
+|---|---|
+| Threats found | 7 |
+| Closed | 7 |
+| Open | 0 |
