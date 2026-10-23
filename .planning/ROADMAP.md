@@ -12,7 +12,7 @@ pullpipe ships as one milestone, v0.1.0, across five sequential phases. Phase 1 
 
 Decimal phases appear between their surrounding integers in numeric order.
 
-- [ ] **Phase 1: Scaffolding & Toolchain** - Rust skeleton, security-default CLI, and the yamux/snow spike that pins D4 + Noise pattern constants
+- [x] **Phase 1: Scaffolding & Toolchain** - Rust skeleton, security-default CLI, and the yamux/snow spike that pins D4 + Noise pattern constants (completed 2026-10-23)
 - [ ] **Phase 2: Direct Mode (M0)** - Transparent local→remote forwarding with T1 half-close, T2 FIN/RST, T3 NODELAY, T5 remote resolution
 - [ ] **Phase 3: Multiplexing & Concurrency (M1)** - yamux control+data streams, T4 window flow control, heartbeat/keepalive
 - [ ] **Phase 4: Relay + Pairing + Crypto + Reconnect (M2)** - Keyless relay, XXpsk0/KK encryption, one-time-code pairing, T6 reconnect
@@ -33,7 +33,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   4. Starting with a privileged port (<1024) fails immediately at startup with a clear, actionable error (SEC-02).
   5. The decision-producing spike passes: yamux 0.14.1 maps half-close → FIN and reset → RST under a tokio glue task with explicit Configuration; snow 0.10.0 accepts `Noise_XXpsk0_25519_ChaChaPoly_BLAKE2s` and the KK reconnect pattern — the results are recorded in PROJECT.md Key Decisions (D4 pinned, pattern constants fixed).
 
-**Plans:** 4/4 plans executed
+**Plans:** 4/4 plans complete
 Plans:
 **Wave 1**
 - [x] 01-01-PLAN.md — Walking skeleton: skeleton crate + one binary speaking the security-default CLI/config contract (tracer; OPS-01, SEC-01, SEC-02)
@@ -121,7 +121,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Scaffolding & Toolchain | 4/4 | In Progress | - |
+| 1. Scaffolding & Toolchain | 4/4 | Complete    | 2026-10-23 |
 | 2. Direct Mode (M0) | TBD | Not started | - |
 | 3. Multiplexing & Concurrency (M1) | TBD | Not started | - |
 | 4. Relay + Pairing + Crypto + Reconnect (M2) | TBD | Not started | - |

@@ -30,7 +30,7 @@ pullpipe 是一个独立极简的透明 TCP 端口转发器(单用户 CLI 工具
 
 ### Validated
 
-(None yet — ship to validate)
+- ✓ 安全默认 CLI 基线(单二进制三角色、loopback 硬默认 + 显式选项/警告、特权端口拒绝)+ 3-OS CI 基线与 rathole 式 musl 静态构建(OPS-01, SEC-01, SEC-02, OPS-03)— Phase 1
 
 ### Active
 
@@ -60,6 +60,7 @@ pullpipe 是一个独立极简的透明 TCP 端口转发器(单用户 CLI 工具
 | D3:TCP-only;unix socket/O 为扩展位 | 本期限最小集;扩展成本低(远端 endpoint 加一类型,协议不动) | — Pending |
 | D4:传输先行 TCP + 现成 mux 库;QUIC 记演进项 | 实现快、生态成熟(rathole 同路线);QUIC 多流无队头阻塞,留作升级 | ✓ Good — pinned to yamux 0.14.1 (spike: half-close→FIN, reset→RST observably distinct under tokio; explicit Configuration) |
 | Noise constants: Noise_XXpsk0_25519_ChaChaPoly_BLAKE2s (first contact) + Noise_KK_25519_ChaChaPoly_BLAKE2s (reconnect on persisted statics); u16-BE framing, MAXMSGLEN 65535 | spike-verified handshakes to TransportState; snow 0.10.0, dev-dep only | ✓ Good |
+| 测试权威运行 = 3-OS GitHub Actions CI | 本开发机的宿主安全代理会 SIGKILL 非 shell 父进程的 spawn(assert_cmd 套件本地红);用户批准 local-red/CI-green,CI 为权威运行,套件从不弱化/跳过 | ✓ Good — 2026-10-23 全绿 Actions run 证实并关闭该限制,Phase 1 收口 |
 | 实现语言:Rust | 生态成熟、静态单二进制、内存可控利于流控上界;与 rathole 同路线 | — Pending |
 | Phases:M0–M3 直映 4 phases + Phase 0 脚手架 | 与蓝图 MVP 划分一致,依赖链清晰 | — Pending |
 | 单 milestone v0.1.0 覆盖全部 phases | 一次性的小工具开发,全部完成后归档 | — Pending |
@@ -83,4 +84,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-10-20 after initialization*
+*Last updated: 2026-10-23 after Phase 1*
