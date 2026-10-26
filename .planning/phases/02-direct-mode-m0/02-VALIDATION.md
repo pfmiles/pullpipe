@@ -1,9 +1,9 @@
 ---
 phase: "2"
 slug: "direct-mode-m0"
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: validated
+nyquist_compliant: true
+wave_0_complete: true
 created: "2026-10-23"
 ---
 
@@ -37,19 +37,19 @@ created: "2026-10-23"
 
 ## Per-Task Verification Map
 
-> Task IDs land when PLAN.md files exist; rows below mirror RESEARCH.md's requirement→test map (Wave 0 gap closure first).
+> Audit 2026-10-26:全行 ⬜→✅。本地证据 = 文件存在 + 编译/clippy 绿(`cargo check --offline --all-targets`)、运行证据以 3-OS CI 为权威(开发机 Xcode license 阻断最终 link,已锁契约,见 WINDOWS.md unrun-verify 条目)。
 
 | Task ID | Plan | Wave | Requirement | Threat Ref | Secure Behavior | Test Type | Automated Command | File Exists | Status |
 |---------|------|------|-------------|------------|-----------------|-----------|-------------------|-------------|--------|
-| 02-?-? | ? | ? | TRSP-01 | T-2-01 / — | 字节不变式:内容不进日志 | in-process integration | `cargo test --test direct_m0 echo_pipe` | ❌ W0 | ⬜ pending |
-| 02-?-? | ? | ? | TRSP-02 | T-2-01 / — | 一侧 EOF 不杀反向流 | in-process unit | `cargo test --test pump_m0 t1_halfclose` | ❌ W0 | ⬜ pending |
-| 02-?-? | ? | ? | TRSP-03 | T-2-01 / — | FIN/RST 可区分,错误路径必复位 | in-process unit | `cargo test --test pump_m0 t2_fin_vs_rst` | ❌ W0 | ⬜ pending |
-| 02-?-? | ? | ? | TRSP-03 | T-2-02 / — | dial 失败 → 客户端复位,listener 存活 | in-process integration | `cargo test --test direct_m0 dial_fail_resets_client_keeps_listener` | ❌ W0 | ⬜ pending |
-| 02-?-? | ? | ? | TRSP-04 | T-2-03 / — | NODELAY 唯一调用点,每 hop 生效 | structural grep + in-process assert | `grep -rn "set_nodelay" src/` + `cargo test --test pump_m0 nodelay_helper` | ❌ W0 | ⬜ pending |
-| 02-?-? | ? | ? | TRSP-05 | T-2-04 / — | 目标串逐字穿越,远端唯一解析 | in-process integration | `cargo test --test direct_m0 remote_only_resolution` | ❌ W0 | ⬜ pending |
-| 02-?-? | ? | ? | — (D-02) | — | 有界等待后重置,listener 存活 | in-process integration | `cargo test --test direct_m0 bounded_wait_reset` | ❌ W0 | ⬜ pending |
-| 02-?-? | ? | ? | — (D-03) | — | 超时旗标生效,0=不包裹 | in-process + CLI surface | `cargo test --test direct_m0 dial_timeout_applies` + cli_surface 扩展 | ❌ W0 | ⬜ pending |
-| 02-?-? | ? | ? | — (D-01/D-05) | — | 流结束自动重拨保持就绪 | in-process integration | `cargo test --test direct_m0 redial_keeps_ready` | ❌ W0 | ⬜ pending |
+| 02-01-T1 | 02-01 | 1 | TRSP-01 | T-2-01 / — | 字节不变式:内容不进日志 | in-process integration | `cargo test --test direct_m0 echo_pipe` | ✅ | ✅ green |
+| 02-01-T2 | 02-01 | 1 | TRSP-02 | T-2-01 / — | 一侧 EOF 不杀反向流 | in-process unit | `cargo test --test pump_m0 t1_halfclose` | ✅ | ✅ green |
+| 02-01-T2 | 02-01 | 1 | TRSP-03 | T-2-01 / — | FIN/RST 可区分,错误路径必复位 | in-process unit | `cargo test --test pump_m0 t2_fin_vs_rst` | ✅ | ✅ green |
+| 02-03-T1 | 02-03 | 2 | TRSP-03 | T-2-02 / — | dial 失败 → 客户端复位,listener 存活 | in-process integration | `cargo test --test direct_m0 dial_fail_resets_client_keeps_listener` | ✅ | ✅ green |
+| 02-01-T2 | 02-01 | 1 | TRSP-04 | T-2-03 / — | NODELAY 唯一调用点,每 hop 生效 | structural grep + in-process assert | `grep -rn "set_nodelay" src/`(唯一命中 src/pump.rs)+ `cargo test --test pump_m0 nodelay_helper` | ✅ | ✅ green |
+| 02-03-T2 | 02-03 | 2 | TRSP-05 | T-2-04 / — | 目标串逐字穿越,远端唯一解析 | in-process integration | `cargo test --test direct_m0 remote_only_resolution` | ✅ | ✅ green |
+| 02-03-T1 | 02-03 | 2 | — (D-02) | — | 有界等待后重置,listener 存活 | in-process integration | `cargo test --test direct_m0 bounded_wait_reset` | ✅ | ✅ green |
+| 02-02-T3 | 02-02 | 2 | — (D-03) | — | 超时旗标生效,0=不包裹 | in-process + CLI surface | `cargo test --test direct_m0 dial_timeout_applies` + `cargo test --test cli_surface dial_timeout_binding` / `dial_timeout_parse` | ✅ | ✅ green |
+| 02-03-T1 | 02-03 | 2 | — (D-01/D-05) | — | 流结束自动重拨保持就绪 | in-process integration | `cargo test --test direct_m0 redial_keeps_ready` | ✅ | ✅ green |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 
@@ -57,11 +57,11 @@ created: "2026-10-23"
 
 ## Wave 0 Requirements
 
-- [ ] `tests/pump_m0.rs` — T1/T2/nodelay/hello 帧单元夹具(进程内)
-- [ ] `tests/direct_m0.rs` — 双角色单进程集成夹具 + 注入 resolver/classifier/feeder(L2)harness helpers
-- [ ] `Cargo.toml` — socket2 0.6.5 main 依赖 + tokio 特性补 `time`,`sync`(必须在任何 pump 编译之前)
-- [ ] `tests/cli_surface.rs` 扩展 — `--dial-timeout` 的 help/解析断言(保持 spawn 风格,随既有 CI-authority 契约)
-- [ ] 无新测试框架安装需求(全部基元已有)
+- [x] `tests/pump_m0.rs` — T1/T2/nodelay/hello 帧单元夹具(进程内)
+- [x] `tests/direct_m0.rs` — 双角色单进程集成夹具 + 注入 resolver/classifier/feeder(L2)harness helpers
+- [x] `Cargo.toml` — socket2 0.6.5 main 依赖 + tokio 特性补 `time`,`sync`(必须在任何 pump 编译之前)
+- [x] `tests/cli_surface.rs` 扩展 — `--dial-timeout` 的 help/解析断言(保持 spawn 风格,随既有 CI-authority 契约)
+- [x] 无新测试框架安装需求(全部基元已有)
 
 ---
 
@@ -76,11 +76,19 @@ created: "2026-10-23"
 
 ## Validation Sign-Off
 
-- [ ] All tasks have `<automated>` verify or Wave 0 dependencies
-- [ ] Sampling continuity: no 3 consecutive tasks without automated verify
-- [ ] Wave 0 covers all MISSING references
-- [ ] No watch-mode flags
-- [ ] Feedback latency < 60s
-- [ ] `nyquist_compliant: true` set in frontmatter
+- [x] All tasks have `<automated>` verify or Wave 0 dependencies
+- [x] Sampling continuity: no 3 consecutive tasks without automated verify
+- [x] Wave 0 covers all MISSING references
+- [x] No watch-mode flags
+- [x] Feedback latency < 60s
+- [x] `nyquist_compliant: true` set in frontmatter
 
-**Approval:** pending
+**Approval:** ✓ 2026-10-26 audit — 0 requirement gaps;运行证据以 3-OS CI 为权威(开发机 link 阻断已入 WINDOWS.md)
+
+## Validation Audit 2026-10-26
+
+| Metric | Count |
+|---|---|
+| Gaps found | 0 |
+| Resolved | 9 |
+| Escalated | 0 |
