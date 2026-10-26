@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 2
-current_phase_name: direct-mode-m0
+current_phase: 02
+current_phase_name: Direct Mode (M0)
 status: executing
-stopped_at: Phase 2 context gathered
-last_updated: "2026-10-26T06:23:16.509Z"
-last_activity: 2026-10-23
-last_activity_desc: Phase 01 complete, transitioned to Phase 2
-state_head: 1473abad96a8325d658769d20a8e31f35cf9e466
+stopped_at: Completed 02-01-PLAN.md
+last_updated: "2026-10-26T08:03:32.050Z"
+last_activity: 2026-10-26
+last_activity_desc: Phase 02 execution started
+state_head: ea3e17c414a7688449c0a0eb35b496634918552a
 progress:
   total_phases: 5
   completed_phases: 1
   total_plans: 7
-  completed_plans: 4
+  completed_plans: 5
 milestone_name: milestone
 ---
 
@@ -29,10 +29,10 @@ See: .planning/PROJECT.md (updated 2026-10-23)
 
 ## Current Position
 
-Phase: 2 (direct-mode-m0) — READY TO EXECUTE
-Plan: Not started
+Phase: 02 (Direct Mode (M0)) — EXECUTING
+Plan: 2 of 3
 Status: Ready to execute
-Last activity: 2026-10-23 — Phase 01 complete, transitioned to Phase 2
+Last activity: 2026-10-26 — Phase 02 execution started
 
 Progress: [██░░░░░░░░] 20%
 
@@ -64,6 +64,7 @@ Progress: [██░░░░░░░░] 20%
 | Phase 01 P01-02 | 10 min | 3 tasks | 4 files |
 | Phase 01 P01-03 | 15 min | 2 tasks | 4 files |
 | Phase 01 P01-04 | 15 min | 3 tasks | 3 files |
+| Phase 02 P02-01 | 12 min | 2 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -77,6 +78,11 @@ Recent decisions affecting current work:
 - [Phase 1]: spawn 型套件本地红系宿主机安全监管 SIGKILL(rc 9)——用户批准 local-red/CI-green(option 2),3-OS Actions CI(01-03)为权威运行,套件从未弱化/改名/跳过;2026-10-23 四腿全绿证实。
 - [Phase 1]: 01-03 工具链修复(用户授权):brew cargo-zigbuild 漂移 → crates.io cargo-zigbuild@0.23.4 --locked;brew zig 0.17.0 经 brew install llvm@22 修复;配对验证 zig 0.17.0 + cargo-zigbuild 0.23.4。
 - [Roadmap]: 5-phase 骨架经研究验证不变(脚手 → M0 → M1 → M2 → M3),单里程碑 v0.1.0;依赖链 pump/roles → mux → relay;22 条 v1 需求 1:1 映射。
+- [Phase 02]: D-01..D-09 direct-mode topology implemented verbatim: one connection = one flow (ready pool mpsc channel(1)); READY_WAIT 1000ms bounded wait + reset (D-02); remote dial failure resets the ready half so the local pump resets the client (D-04); REDIAL_INTERVAL 2000ms fixed rhythm (D-05); two INFO lines per flow (D-06); one portable FIN-vs-RST assertion shape (D-07); socket2 =0.6.5 main dep (D-08); TargetResolver RPITIT seam (D-09).
+- [Phase 02]: pump.rs is the single home of TCP truth (TRSP-01/02/03/04, D-04/D-08); grep-enforced set_nodelay single call site; hello chain validates version/length/UTF-8/parse_str before allocating or dialing.
+- [Phase 02]: SINGLE-ACCEPT ROUTING closed (BLOCKER-1): production classify(loopback)=Client, else=Ready; Client rides the handoff channel into serve; fixture L2 always-Ready feeder; production Client branch fixture-covered.
+- [Phase 02]: CloseReason::Io narrowed to std::io::ErrorKind (plan-mandated citation-level deviation from RESEARCH Example 1) so CloseReason derives Debug + Clone + Copy.
+- [Phase 02]: Cargo.lock one-line mechanical addition (socket2 on root dep list; version already locked via tokio) committed with Task 1: manifest/lock consistency, zero version churn, tokio =1.54.0 untouched.
 
 ### Pending Todos
 
@@ -101,6 +107,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-10-23T10:54:22.252Z
-Stopped at: Phase 2 context gathered
-Resume file: .planning/phases/02-direct-mode-m0/02-CONTEXT.md
+Last session: 2026-10-26T08:03:31.998Z
+Stopped at: Completed 02-01-PLAN.md
+Resume file: None

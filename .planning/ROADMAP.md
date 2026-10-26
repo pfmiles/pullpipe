@@ -59,7 +59,7 @@ Plans:
 **Plans:** 3/3 planned (0 executed)
 Plans:
 **Wave 1**
-- [ ] 02-01-PLAN.md — Tracer: full direct-mode path end-to-end (Cargo deps gate, pump + hello + NODELAY/reset helpers, local serve loop + ready pool, remote redial loop + resolver seam, echo_pipe e2e) + pump_m0 T1/T2/T3 fixtures (TRSP-01..04)
+- [x] 02-01-PLAN.md — Tracer: full direct-mode path end-to-end (Cargo deps gate, pump + hello + NODELAY/reset helpers, local serve loop + ready pool, remote redial loop + resolver seam, echo_pipe e2e) + pump_m0 T1/T2/T3 fixtures (TRSP-01..04)
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 02-02-PLAN.md — D-03 one-way door: --dial-timeout CLI contract (checkpoint:decision) + spawn-level cli_surface extension (TRSP-03, TRSP-05)
@@ -129,7 +129,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Scaffolding & Toolchain | 4/4 | Complete    | 2026-10-23 |
-| 2. Direct Mode (M0) | 0/3 | Not started | - |
+| 2. Direct Mode (M0) | 1/3 | In Progress | - |
 | 3. Multiplexing & Concurrency (M1) | TBD | Not started | - |
 | 4. Relay + Pairing + Crypto + Reconnect (M2) | TBD | Not started | - |
 | 5. Polish (M3) | TBD | Not started | - |

@@ -9,10 +9,10 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### TRSP — 传输语义
 
-- [ ] **TRSP-01**: 本地进程绑定 `127.0.0.1:PORT`,对每个入站连接执行远端 dial 并建立双向字节转发泵(本地 accept → 远端 dial → 并发双向 copy)
-- [ ] **TRSP-02** *(T1)*: half-close 逐向传播——客户端 shutdown(WR) 后,仍能继续读到对端传输的字节;一侧 EOF 不杀死反向流
+- [x] **TRSP-01**: 本地进程绑定 `127.0.0.1:PORT`,对每个入站连接执行远端 dial 并建立双向字节转发泵(本地 accept → 远端 dial → 并发双向 copy)
+- [x] **TRSP-02** *(T1)*: half-close 逐向传播——客户端 shutdown(WR) 后,仍能继续读到对端传输的字节;一侧 EOF 不杀死反向流
 - [ ] **TRSP-03** *(T2)*: FIN 与 RST 语义区分——远端目标立刻复位(RST)与优雅关闭(FIN)在本地表现为不同错误行为,不混为一谈
-- [ ] **TRSP-04** *(T3)*: 每个 hop 的两端 socket 一律设置 TCP_NODELAY(监听产生的 per-accept socket 与 dial 产生的 socket 都要显式设置,不继承)
+- [x] **TRSP-04** *(T3)*: 每个 hop 的两端 socket 一律设置 TCP_NODELAY(监听产生的 per-accept socket 与 dial 产生的 socket 都要显式设置,不继承)
 - [ ] **TRSP-05** *(T5)*: 目标地址与 DNS 在远端解析——本地只传目标字符串,远端 agent 每流执行一次 dial;远端 hosts/内网域名可作为目标
 
 ### MUX — 复用与流控
@@ -76,10 +76,10 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| TRSP-01 | Phase 2 | Pending |
-| TRSP-02 | Phase 2 | Pending |
+| TRSP-01 | Phase 2 | Complete |
+| TRSP-02 | Phase 2 | Complete |
 | TRSP-03 | Phase 2 | Pending |
-| TRSP-04 | Phase 2 | Pending |
+| TRSP-04 | Phase 2 | Complete |
 | TRSP-05 | Phase 2 | Pending |
 | MUX-01 | Phase 3 | Pending |
 | MUX-02 | Phase 3 | Pending |

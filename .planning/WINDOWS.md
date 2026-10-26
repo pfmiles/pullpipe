@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 1
+open_count: 3
 waived_count: 0
 fixed_count: 0
-total_count: 1
-last_updated: 2026-10-21T16:12:42.602Z
+total_count: 3
+last_updated: 2026-10-26T08:04:09.800Z
 ---
 
 # Broken Windows Ledger
@@ -16,6 +16,8 @@ last_updated: 2026-10-21T16:12:42.602Z
 | id | phase | kind | file | line | description | status | reason | recorded_at | resolved_at |
 |----|-------|------|------|------|-------------|--------|--------|-------------|-------------|
 | 1 | 01 | deviation | tests/ |  | Spawn-based test suites (cli_surface/security_policy) locally SIGKILLed by host security supervisor; CI (plan 01-03) is the definitive run | open |  | 2026-10-21T16:12:42.602Z |  |
+| 2 | 02 | unrun-verify | tests/direct_m0.rs | 1 | echo_pipe/production_client_routing could not run locally (dev-host Xcode license link block); 3-OS CI authoritative | open |  | 2026-10-26T08:04:09.592Z |  |
+| 3 | 02 | unrun-verify | tests/pump_m0.rs | 1 | t1_halfclose/t2_fin_vs_rst/hello_roundtrip/nodelay_helper could not run locally (dev-host Xcode license link block); 3-OS CI authoritative | open |  | 2026-10-26T08:04:09.800Z |  |
 
 ````json
 [
@@ -29,6 +31,32 @@ last_updated: 2026-10-21T16:12:42.602Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-10-21T16:12:42.602Z",
+    "resolved_at": null,
+    "milestone": "v0.1.0"
+  },
+  {
+    "id": 2,
+    "kind": "unrun-verify",
+    "phase": "02",
+    "file": "tests/direct_m0.rs",
+    "line": 1,
+    "description": "echo_pipe/production_client_routing could not run locally (dev-host Xcode license link block); 3-OS CI authoritative",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-10-26T08:04:09.592Z",
+    "resolved_at": null,
+    "milestone": "v0.1.0"
+  },
+  {
+    "id": 3,
+    "kind": "unrun-verify",
+    "phase": "02",
+    "file": "tests/pump_m0.rs",
+    "line": 1,
+    "description": "t1_halfclose/t2_fin_vs_rst/hello_roundtrip/nodelay_helper could not run locally (dev-host Xcode license link block); 3-OS CI authoritative",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-10-26T08:04:09.800Z",
     "resolved_at": null,
     "milestone": "v0.1.0"
   }
