@@ -479,20 +479,23 @@ fn abrupt_close(conn: std::net::TcpStream) {                  // socket2 语义:
 
 **If this table is empty:** All claims in this research were verified or cited — no user confirmation needed.
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **tokio 1.54.0 已被 yanked;是否在 Phase 2 内升级?**
+1. **RESOLVED — tokio 1.54.0 已被 yanked;是否在 Phase 2 内升级?** (02-01-PLAN Phase Notes OQ1)
    - What we know: 锁文件钉死 1.54.0,Phase 1 三 OS CI 全绿;yank 不破坏已有锁文件解析。
    - What's unclear: yank 原因与后继 patch 版本的价值。
    - Recommendation: Phase 2 全程保持 `=1.54.0`;收口时由用户决定是否做一次独立 `cargo update -p tokio --precise <next>`(单独 commit + 全套件重跑)。
-2. **`--dial-timeout` 是否对称出现在 local 角色?**
+   - **Disposition (02-01-PLAN Phase Notes):** pin stays `=1.54.0` for the whole phase; Cargo.lock is committed and carries the working checksum. The upgrade (if any) is a separate user decision at phase close, in its own commit — never mixed into an M0 commit (Pitfall 5).
+2. **RESOLVED — `--dial-timeout` 是否对称出现在 local 角色?** (02-01-PLAN Phase Notes OQ2)
    - What we know: CONTEXT 明确「may surface as an option, default no」。
    - What's unclear: 无技术阻碍;仅是 CLI 面的对称性问题。
    - Recommendation: 不实现(默认 no),在 PLAN 的风险段单行注明可后补。
-3. **生产分类边界的用户确认(A4)**
+   - **Disposition (02-01-PLAN Phase Notes):** NOT implemented — the flag is remote-only per D-03 and the recorded default-no; 02-02's action states this explicitly.
+3. **RESOLVED — 生产分类边界的用户确认(A4)** (02-01-PLAN Phase Notes OQ3)
    - What we know: 同机 remote(自转发)与「局域网 IP 直连客户端」两个部署形态在 M0 的 peer-IP 分类下不支持。
    - What's unclear: 是否需要在 README/`--help` 明示(建议:是,一句话)。
    - Recommendation: Wave 1 在 README 增加「连接经 127.0.0.1;remote 必须来自另一台机器」;不改代码。
+   - **Disposition (02-01-PLAN Phase Notes):** covered by 02-03's README task — one sentence naming the two M0 boundaries (same-host remote unsupported; non-loopback client classified ready + logged).
 
 ## Environment Availability
 
