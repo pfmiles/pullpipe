@@ -136,15 +136,30 @@ async fn dial_ready_and_serve<R: TargetResolver>(
     Ok(())
 }
 
-/// Run the fixed-interval re-dial loop until Ctrl-C. The D-03 CLI flag binding is
-/// the 02-02 door; the Option<Duration> plumbing shipped here is complete, so
-/// production runs with None (0 = OS default connect timeout) until then.
+/// Run the fixed-interval re-dial loop until Ctrl-C. D-03's CLI flag binds
+/// through the pure timeout_from_flag: 0 runs the plain-connect branch (OS
+/// default connect timeout, no wrap), n wraps the target dial in
+/// tokio::time::timeout(n) via the Option<Duration> plumbing redial_loop
+/// consumes.
 pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
+    let dial_timeout = timeout_from_flag(args.dial_timeout);
     tokio::select! {
-        _ = redial_loop(args.connect, None, &GetAddrInfo) => {}
+        _ = redial_loop(args.connect, dial_timeout, &GetAddrInfo) => {}
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("received signal, shutting down");
         }
     }
     Ok(())
+}
+
+/// Pure D-03 flag→plumbing binding, extracted so both legs are behavior-tested
+/// (dial_timeout_binding): 0 ⇒ None (no timeout wrap — the OS default connect
+/// timeout applies), n ⇒ Some(Duration::from_secs(n)) fed into redial_loop's
+/// timeout wrap. run() itself is not unit-testable; this fn is.
+pub fn timeout_from_flag(secs: u64) -> Option<Duration> {
+    if secs == 0 {
+        None
+    } else {
+        Some(Duration::from_secs(secs))
+    }
 }

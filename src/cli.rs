@@ -52,7 +52,7 @@ impl std::fmt::Display for TargetAddr {
     name = "pullpipe",
     version,
     about = "Transparent TCP port forwarder: map remote TCP sockets onto local ports",
-    after_help = "EXAMPLES:\n  pullpipe local --listen 127.0.0.1:5432 --target db.internal:5432\n  pullpipe relay --listen 0.0.0.0:9000 --allow-non-loopback\n  pullpipe remote --connect 192.168.1.20:9000\n\nSECURITY DEFAULTS:\n  - Binds default to loopback-only; use --allow-non-loopback to expose to other hosts.\n  - Ports below 1024 are rejected at startup."
+    after_help = "EXAMPLES:\n  pullpipe local --listen 127.0.0.1:5432 --target db.internal:5432\n  pullpipe relay --listen 0.0.0.0:9000 --allow-non-loopback\n  pullpipe remote --connect 192.168.1.20:9000 --dial-timeout 10\n\nSECURITY DEFAULTS:\n  - Binds default to loopback-only; use --allow-non-loopback to expose to other hosts.\n  - Ports below 1024 are rejected at startup."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -68,7 +68,7 @@ pub enum Role {
     Local(LocalArgs),
     /// Runs next to the service to expose; dials the target and forwards bytes.
     #[command(
-        after_help = "EXAMPLES:\n  pullpipe remote --connect 192.168.1.20:9000\n\nSECURITY DEFAULTS:\n  - Binds default to loopback-only; use --allow-non-loopback to expose to other hosts.\n  - Ports below 1024 are rejected at startup."
+        after_help = "EXAMPLES:\n  pullpipe remote --connect 192.168.1.20:9000 --dial-timeout 10\n\nSECURITY DEFAULTS:\n  - Binds default to loopback-only; use --allow-non-loopback to expose to other hosts.\n  - Ports below 1024 are rejected at startup."
     )]
     Remote(RemoteArgs),
     /// Runs the dumb relay that splices two encrypted tunnels together.
@@ -99,12 +99,20 @@ pub struct LocalArgs {
     pub config: Option<PathBuf>, // D-04 (requires clap `env` feature)
 }
 
-/// Runs next to the service to expose (provisional surface; dialing lands with the Phase 2 pump).
+/// Runs next to the service to expose; dials the target through the ready
+/// connection and forwards bytes (D-01/T5, D-03 --dial-timeout bounds the dial).
 #[derive(clap::Args)]
 pub struct RemoteArgs {
     #[arg(long, value_name = "HOST:PORT", value_parser = TargetAddr::parse_str,
           help = "Address of the local/relay end to connect to; syntax-validated this phase")]
     pub connect: TargetAddr,
+    #[arg(
+        long,
+        value_name = "SECS",
+        default_value_t = 10,
+        help = "Dial timeout in seconds applied to remote target dials; 0 = no explicit timeout (OS default)"
+    )]
+    pub dial_timeout: u64,
 }
 
 /// Runs the dumb relay that splices two encrypted tunnels together.
