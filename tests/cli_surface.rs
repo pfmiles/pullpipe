@@ -14,7 +14,7 @@ mod cli_surface {
 
     /// Per D-11 the shipped examples, one per role (byte-identical to src/cli.rs after_help).
     const LOCAL_EXAMPLE: &str = "pullpipe local --listen 127.0.0.1:5432 --target db.internal:5432";
-    const REMOTE_EXAMPLE: &str = "pullpipe remote --connect 192.168.1.20:9000";
+    const REMOTE_EXAMPLE: &str = "pullpipe remote --connect 192.168.1.20:9000 --dial-timeout 10";
     const RELAY_EXAMPLE: &str = "pullpipe relay --listen 0.0.0.0:9000 --allow-non-loopback";
 
     /// The SEC-01/SEC-02 behavior statements every help surface ships (D-11).
@@ -62,6 +62,17 @@ mod cli_surface {
                         .and(predicate::str::contains(PRIVILEGED_CUTOFF)),
                 );
         }
+        // Remote arm carries the published D-03 flag (02-02): --dial-timeout names
+        // the flag and annotates its default, remote-only per the locked contract.
+        pullpipe()
+            .arg("remote")
+            .arg("--help")
+            .assert()
+            .success()
+            .stdout(
+                predicate::str::contains("--dial-timeout")
+                    .and(predicate::str::contains("[default: 10]")),
+            );
     }
 
     #[test]
@@ -113,5 +124,61 @@ mod cli_surface {
             .failure()
             .code(2)
             .stderr(predicate::str::contains("--connect"));
+    }
+
+    #[test]
+    fn dial_timeout_parse() {
+        // (a) non-integer value → exit 2, stderr names --dial-timeout
+        // (clap's u64 value_parser rejects it at parse time)
+        pullpipe()
+            .args([
+                "remote",
+                "--connect",
+                "127.0.0.1:9000",
+                "--dial-timeout",
+                "abc",
+            ])
+            .assert()
+            .failure()
+            .code(2)
+            .stderr(predicate::str::contains("--dial-timeout"));
+
+        // (b) negative value → exit 2, stderr names --dial-timeout (u64 rejects it)
+        pullpipe()
+            .args([
+                "remote",
+                "--connect",
+                "127.0.0.1:9000",
+                "--dial-timeout",
+                "-1",
+            ])
+            .assert()
+            .failure()
+            .code(2)
+            .stderr(predicate::str::contains("--dial-timeout"));
+
+        // (c) remote-only contract (D-03 + RESEARCH OQ2 default-no): local --help
+        // never names --dial-timeout — no symmetric flag may leak onto the local role.
+        pullpipe()
+            .args(["local", "--help"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("--dial-timeout").not());
+    }
+
+    #[test]
+    fn dial_timeout_binding() {
+        // D-03 pure binding legs: 0 ⇒ None (no timeout wrap — the OS default
+        // connect timeout applies), n ⇒ Some(Duration::from_secs(n)) fed into
+        // redial_loop's timeout wrap. run() itself is not unit-testable, so the
+        // mapping is extracted as timeout_from_flag and behavior-tested here —
+        // no async runtime, no process spawn (immune to the dev-machine spawn
+        // SIGKILL limitation).
+        use pullpipe::remote::timeout_from_flag;
+        use std::time::Duration;
+
+        assert_eq!(timeout_from_flag(0), None);
+        assert_eq!(timeout_from_flag(1), Some(Duration::from_secs(1)));
+        assert_eq!(timeout_from_flag(10), Some(Duration::from_secs(10)));
     }
 } // mod cli_surface
