@@ -776,6 +776,7 @@ dependencies = [
  "predicates",
  "serde",
  "snow",
+ "socket2",
  "thiserror",
  "tokio",
  "tokio-util",

@@ -29,7 +29,8 @@ pub async fn run(args: RelayArgs) -> Result<(), ConfigError> {
         tokio::select! {
             // Phase 2 inserts the accept/pump arm here; keep the listener decoupled from
             // connection/tunnel lifetime (T6 groundwork)
-            // Phase 2: apply set_nodelay to every accepted and dialed socket via one pump helper
+            // Phase 2: apply the TCP option to every accepted and dialed socket via the
+            // one pump helper (src/pump.rs)
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("received signal, shutting down");
                 break;

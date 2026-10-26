@@ -1,0 +1,116 @@
+//! Single home of TCP truth (TRSP-01/02/03/04, D-04/D-08): the versioned hello
+//! codec, the one TCP-option helper every accepted and dialed socket passes
+//! through (TRSP-04), the socket2 reset path that emits a real RST (D-04/D-08),
+//! and the bidirectional pump whose error path resets both halves. M1 only swaps
+//! what sits between the listener and the dialer — this module survives unchanged.
+
+use std::io;
+use std::time::Duration;
+
+use socket2::SockRef;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use crate::cli::TargetAddr;
+
+/// The only M0 wire format (versioned hello); M1 replaces it with a yamux control
+/// stream without touching the pump (Pattern 2).
+pub const HELLO_VERSION: u8 = 1;
+/// Allocation cap enforced BEFORE any payload Vec is built — a u16 length claim is
+/// otherwise a 64 KiB amplification (Pitfall 7 / T-2-02).
+pub const MAX_TARGET_LEN: usize = 512;
+
+/// TRSP-04: every accepted and every dialed socket must pass through here —
+/// accepted sockets inherit nothing from the listener. This is the ONLY home of
+/// the no-delay call in src/ (machine-checked by tests/pump_m0.rs::nodelay_helper).
+pub fn configure_tcp(s: &TcpStream) -> io::Result<()> {
+    s.set_nodelay(true)
+}
+
+/// D-08: the ONLY place SO_LINGER is touched, and only on already-condemned
+/// connections (Pitfall 8): linger(0) arms the close — the owner's immediate drop
+/// at every call site emits a real RST uniformly on Linux/macOS/Windows. Never
+/// applied on a healthy-socket path.
+pub fn reset(s: &TcpStream) {
+    let _ = SockRef::from(s).set_linger(Some(Duration::ZERO));
+}
+
+/// Why a flow ended. `Io` carries a plain `io::ErrorKind` (the same `kind()`
+/// provenance `ResetByPeer` already uses) so the enum can derive Debug + Clone +
+/// Copy — the plan-mandated narrowing of Example 1's `Io(io::Error)`, behaviorally
+/// inert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    Graceful,
+    ResetByPeer(io::ErrorKind),
+    Io(io::ErrorKind),
+}
+
+/// Per-flow byte counts and close reason (config.rs `Mapping` derive style).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PumpReport {
+    pub client_to_target: u64,
+    pub target_to_client: u64,
+    pub reason: CloseReason,
+}
+
+/// Bidirectional splice between two NODELAY-configured sockets (TRSP-01/02/03).
+/// Ok = double EOF: copy_bidirectional already invoked shutdown(WR) on each side
+/// per direction, so half-close propagated (T1). Err = the hop that has not yet
+/// noticed gets a RESET so the T2 semantic chain reaches the client (Pitfall 1).
+pub async fn pump(mut client: TcpStream, mut target: TcpStream) -> PumpReport {
+    match tokio::io::copy_bidirectional(&mut client, &mut target).await {
+        Ok((c2t, t2c)) => PumpReport {
+            client_to_target: c2t,
+            target_to_client: t2c,
+            reason: CloseReason::Graceful,
+        },
+        Err(e) => {
+            reset(&client);
+            reset(&target);
+            PumpReport {
+                client_to_target: 0,
+                target_to_client: 0,
+                reason: CloseReason::ResetByPeer(e.kind()),
+            }
+        }
+    }
+}
+
+/// Write the versioned hello frame: version byte + u16-BE length + target payload,
+/// from a fixed stack buffer sized 3 + MAX_TARGET_LEN (Example 2 verbatim).
+pub async fn write_hello(s: &mut TcpStream, target: &str) -> io::Result<()> {
+    let bytes = target.as_bytes();
+    debug_assert!(bytes.len() <= MAX_TARGET_LEN);
+    let mut buf = [0u8; 3 + MAX_TARGET_LEN];
+    buf[0] = HELLO_VERSION;
+    buf[1..3].copy_from_slice(&(bytes.len() as u16).to_be_bytes());
+    buf[3..3 + bytes.len()].copy_from_slice(bytes);
+    s.write_all(&buf[..3 + bytes.len()]).await
+}
+
+/// Read the versioned hello frame with the full validation chain BEFORE any dial:
+/// version == 1, length 1..=MAX_TARGET_LEN checked before any payload allocation,
+/// UTF-8, and TargetAddr::parse_str. Every rejection is Ok(None); the caller
+/// resets + logs and the re-dial rhythm survives (Pitfall 7 / T-2-01).
+pub async fn read_hello(s: &mut TcpStream) -> io::Result<Option<String>> {
+    let mut head = [0u8; 3];
+    s.read_exact(&mut head).await?;
+    if head[0] != HELLO_VERSION {
+        return Ok(None); // version mismatch → reject
+    }
+    let len = u16::from_be_bytes([head[1], head[2]]) as usize;
+    if len == 0 || len > MAX_TARGET_LEN {
+        return Ok(None); // length claim rejected before any allocation
+    }
+    let mut payload = vec![0u8; len]; // cap already enforced
+    s.read_exact(&mut payload).await?;
+    let text = match std::str::from_utf8(&payload) {
+        Ok(t) => t,
+        Err(_) => return Ok(None), // undecodable UTF-8 → reject
+    };
+    match TargetAddr::parse_str(text) {
+        Ok(_) => Ok(Some(text.to_string())),
+        Err(_) => Ok(None), // invalid HOST:PORT → reject
+    }
+}

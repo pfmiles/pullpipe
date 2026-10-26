@@ -1,26 +1,149 @@
-//! Remote role skeleton: `--connect` is already parsed as the typed `TargetAddr`, so
-//! this phase validates syntax (clap) and awaits Ctrl-C only; real dialing is Phase 2.
+//! Remote role (D-01/D-03/D-05/D-09, T5): the fixed-interval re-dial loop keeps a
+//! ready connection pooled on the local side; each flow's hello carries the target
+//! string which is resolved and dialed ONLY here, through the injectable resolver
+//! seam, under the D-03 timeout. Target-dial failures reset the ready half so the
+//! local pump's error path resets the client (D-04), and Ctrl-C exits.
 
-use crate::cli::RemoteArgs;
+use std::io;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use tokio::net::TcpStream;
+
+use crate::cli::{RemoteArgs, TargetAddr};
 use crate::config::ConfigError;
+use crate::pump::{configure_tcp, pump, read_hello, reset};
 
-/// Log the connect target and hold until Ctrl-C (no listener this phase).
-pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
-    tracing::info!(
-        "remote role started (connect target {}); waiting for Ctrl-C",
-        args.connect
-    );
-    #[allow(clippy::never_loop)]
-    // Phase 2 adds the dial/pump arm here; Ctrl-C is the only arm today
+/// Injectable resolver seam (D-09): the ONLY dial path in the codebase — local.rs
+/// never imports any resolver type, so target resolution is remote-side by
+/// construction (T5). Native async fn in trait (RPITIT, stable on Rust 1.85),
+/// monomorphized through generic parameters only — no #[async_trait], no dyn, no
+/// BoxFuture (Example 3, locked). The auto-trait-bound lint is intentionally
+/// allowed: the seam is never boxed nor spawned across threads, only
+/// monomorphized at the call sites.
+#[allow(async_fn_in_trait)]
+pub trait TargetResolver {
+    async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>>;
+}
+
+/// Production resolver: the getaddrinfo path wrapped verbatim (tokio::net::lookup_host).
+pub struct GetAddrInfo;
+
+impl TargetResolver for GetAddrInfo {
+    async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        Ok(tokio::net::lookup_host((host, port)).await?.collect())
+    }
+}
+
+/// D-05's "≈2 s": one dial attempt per interval, no backoff, no jitter, no
+/// heartbeat (all Phase 4 territory).
+pub const REDIAL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Fixed-interval re-dial (D-01/D-05): one dial attempt per iteration; after a
+/// completed flow the loop sleeps the fixed interval before the next ready dial
+/// (the D-02 bounded wait absorbs that window), a failed attempt logs one line and
+/// keeps the same 2 s rhythm.
+pub async fn redial_loop<R: TargetResolver>(
+    connect: TargetAddr,
+    dial_timeout: Option<Duration>,
+    resolver: &R,
+) {
     loop {
-        tokio::select! {
-            // Phase 2 inserts the dial/pump arm here; keep the tunnel lifetime decoupled
-            // from the local listener (T6 groundwork)
-            // Phase 2: apply set_nodelay to every accepted and dialed socket via one pump helper
-            _ = tokio::signal::ctrl_c() => {
-                tracing::info!("received signal, shutting down");
-                break;
+        if let Err(e) = dial_ready_and_serve(&connect, dial_timeout, resolver).await {
+            tracing::info!("dial {connect} failed: {e} (redial in {REDIAL_INTERVAL:?})");
+        }
+        // Fixed rhythm (D-05 / Example 5 verbatim): the interval sleeps after every
+        // attempt — a completed flow ends the ready state until the next dial lands
+        // (D-02's bounded wait absorbs exactly that window), and a failed one keeps
+        // the same 2 s pace without backoff/jitter.
+        tokio::time::sleep(REDIAL_INTERVAL).await;
+    }
+}
+
+/// One ready-dial attempt (Example 5): dial the local end, configure, read and
+/// validate the hello, resolve the target via the seam, dial it under the D-03
+/// timeout, then pump until close with the D-06 close line. Every target-stage
+/// failure resets the ready half so the local pump propagates the RST to the
+/// client (D-04: one INFO line naming the target string and the reason).
+async fn dial_ready_and_serve<R: TargetResolver>(
+    local: &TargetAddr,
+    dial_timeout: Option<Duration>,
+    resolver: &R,
+) -> anyhow::Result<()> {
+    let mut ready = TcpStream::connect((local.host.as_str(), local.port))
+        .await
+        .map_err(|e| anyhow::anyhow!("ready dial to {local} failed: {e}"))?;
+    configure_tcp(&ready)?;
+    let target_str = match read_hello(&mut ready).await {
+        Ok(Some(target)) => target,
+        Ok(None) => {
+            reset(&ready);
+            anyhow::bail!("hello rejected (bad version/length/encoding or invalid target)");
+        }
+        Err(e) => {
+            reset(&ready);
+            anyhow::bail!("hello read failed: {e}");
+        }
+    };
+    // From here on every failure is a target-stage failure: reset the ready half
+    // (D-08) and log the target + reason (D-04).
+    let target = TargetAddr::parse_str(&target_str)
+        .map_err(|e| anyhow::anyhow!("invalid target in hello: {e}"))?;
+    let addrs = match resolver.resolve(&target.host, target.port).await {
+        Ok(addrs) => addrs,
+        Err(e) => {
+            reset(&ready);
+            tracing::info!("target dial for {target_str} failed: {e}");
+            return Err(anyhow::anyhow!("resolve {target_str} failed: {e}"));
+        }
+    };
+    let target_sock = match dial_timeout {
+        Some(d) => match tokio::time::timeout(d, TcpStream::connect(addrs.as_slice())).await {
+            Ok(connect) => match connect {
+                Ok(sock) => sock,
+                Err(e) => {
+                    reset(&ready);
+                    tracing::info!("target dial for {target_str} failed: {e}");
+                    return Err(anyhow::anyhow!("target dial for {target_str} failed: {e}"));
+                }
+            },
+            Err(_) => {
+                reset(&ready);
+                tracing::info!("target dial for {target_str} failed: dial timeout");
+                return Err(anyhow::anyhow!("dial timeout for target {target_str}"));
             }
+        },
+        None => match TcpStream::connect(addrs.as_slice()).await {
+            Ok(sock) => sock,
+            Err(e) => {
+                reset(&ready);
+                tracing::info!("target dial for {target_str} failed: {e}");
+                return Err(anyhow::anyhow!("target dial for {target_str} failed: {e}"));
+            }
+        },
+    };
+    if let Err(e) = configure_tcp(&target_sock) {
+        reset(&ready);
+        return Err(anyhow::anyhow!("failed to configure target socket: {e}"));
+    }
+    let report = pump(ready, target_sock).await;
+    tracing::info!(
+        "flow {target_str} closed: {} -> {} bytes, reason {:?}",
+        report.client_to_target,
+        report.target_to_client,
+        report.reason
+    );
+    Ok(())
+}
+
+/// Run the fixed-interval re-dial loop until Ctrl-C. The D-03 CLI flag binding is
+/// the 02-02 door; the Option<Duration> plumbing shipped here is complete, so
+/// production runs with None (0 = OS default connect timeout) until then.
+pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
+    tokio::select! {
+        _ = redial_loop(args.connect, None, &GetAddrInfo) => {}
+        _ = tokio::signal::ctrl_c() => {
+            tracing::info!("received signal, shutting down");
         }
     }
     Ok(())

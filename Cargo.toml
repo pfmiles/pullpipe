@@ -18,8 +18,9 @@ path = "src/lib.rs"
 anyhow = "=1.0.104"
 clap = { version = "=4.6.7", features = ["derive", "env"] }
 serde = { version = "=1.0.229", features = ["derive"] }
+socket2 = "=0.6.5"
 thiserror = "=2.0.21"
-tokio = { version = "=1.54.0", features = ["rt-multi-thread", "net", "macros", "signal", "io-util"] }
+tokio = { version = "=1.54.0", features = ["rt-multi-thread", "net", "macros", "signal", "io-util", "time", "sync"] }
 toml = "=1.1.8"
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
