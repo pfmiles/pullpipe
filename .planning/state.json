@@ -11,7 +11,7 @@
     {
       "number": "2",
       "name": "Direct Mode (M0)",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "3",
@@ -34,5 +34,5 @@
     "label": "Advance to the next step",
     "reason": "Phase 02 of 5 · executing"
   },
-  "updated_at": "2026-10-26T08:03:29.481Z"
+  "updated_at": "2026-10-26T08:32:51.889Z"
 }

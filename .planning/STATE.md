@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 02
 current_phase_name: Direct Mode (M0)
 status: executing
-stopped_at: Completed 02-01-PLAN.md
-last_updated: "2026-10-26T08:03:32.050Z"
+stopped_at: Completed 02-02-PLAN.md
+last_updated: "2026-10-26T08:33:09.611Z"
 last_activity: 2026-10-26
 last_activity_desc: Phase 02 execution started
-state_head: ea3e17c414a7688449c0a0eb35b496634918552a
+state_head: 22068d00364b69fb8a013e87d6b67874bead9299
 progress:
   total_phases: 5
   completed_phases: 1
   total_plans: 7
-  completed_plans: 5
+  completed_plans: 6
 milestone_name: milestone
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-10-23)
 ## Current Position
 
 Phase: 02 (Direct Mode (M0)) — EXECUTING
-Plan: 2 of 3
+Plan: 3 of 3
 Status: Ready to execute
 Last activity: 2026-10-26 — Phase 02 execution started
 
@@ -65,6 +65,7 @@ Progress: [██░░░░░░░░] 20%
 | Phase 01 P01-03 | 15 min | 2 tasks | 4 files |
 | Phase 01 P01-04 | 15 min | 3 tasks | 3 files |
 | Phase 02 P02-01 | 12 min | 2 tasks | 9 files |
+| Phase 02 P02-02 | 3 | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -83,6 +84,9 @@ Recent decisions affecting current work:
 - [Phase 02]: SINGLE-ACCEPT ROUTING closed (BLOCKER-1): production classify(loopback)=Client, else=Ready; Client rides the handoff channel into serve; fixture L2 always-Ready feeder; production Client branch fixture-covered.
 - [Phase 02]: CloseReason::Io narrowed to std::io::ErrorKind (plan-mandated citation-level deviation from RESEARCH Example 1) so CloseReason derives Debug + Clone + Copy.
 - [Phase 02]: Cargo.lock one-line mechanical addition (socket2 on root dep list; version already locked via tokio) committed with Task 1: manifest/lock consistency, zero version churn, tokio =1.54.0 untouched.
+- [Phase 02]: checkpoint:decision resolved by user: dial-timeout-as-locked — D-03 published exactly as recorded in 02-CONTEXT.md: remote role only, value_name SECS, default 10 s, 0 = no explicit timeout (OS default); no symmetric local flag (RESEARCH OQ2 default-no); door confirmed once, never re-opened.
+- [Phase 02]: 02-02 run() owns the only flag->Duration mapping: let dial_timeout = timeout_from_flag(args.dial_timeout) bound before the select! and passed into redial_loop; 0 reaches dial_ready_and_serve plain-connect arm (no timeout wrap), n wraps tokio::time::timeout(n) per Example 5.
+- [Phase 02]: D-11 byte-identity held: REMOTE_EXAMPLE const is byte-identical to BOTH shipped after_help remote example lines (pullpipe remote --connect 192.168.1.20:9000 --dial-timeout 10), locked by the EXAMPLE-LOCKSTEP-OK grep gate on cli.rs + cli_surface.rs.
 
 ### Pending Todos
 
@@ -107,6 +111,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-10-26T08:03:31.998Z
-Stopped at: Completed 02-01-PLAN.md
+Last session: 2026-10-26T08:33:00.777Z
+Stopped at: Completed 02-02-PLAN.md
 Resume file: None
