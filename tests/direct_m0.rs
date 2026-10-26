@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -56,17 +56,19 @@ mod direct_m0 {
         asked: Arc<Mutex<Vec<(String, u16)>>>,
     }
 
+    /// The asked-log handle: every (host, port) the injected resolver was
+    /// asked to resolve (aliased to keep clippy's type_complexity at bay).
+    type AskedLog = Arc<Mutex<Vec<(String, u16)>>>;
+
     impl FixedResolver {
-        fn new(map: HashMap<String, SocketAddr>) -> (Self, Arc<Mutex<Vec<(String, u16)>>>) {
+        fn new(map: HashMap<String, SocketAddr>) -> (Self, AskedLog) {
             Self::new_shared(Arc::new(Mutex::new(map)))
         }
 
         /// Same harness as `new`, over a map Arc the test keeps: a mid-flight
         /// target swap (dial_fail's post-failure re-dial resolves the same
         /// shared map) is one lock away.
-        fn new_shared(
-            map: Arc<Mutex<HashMap<String, SocketAddr>>>,
-        ) -> (Self, Arc<Mutex<Vec<(String, u16)>>>) {
+        fn new_shared(map: Arc<Mutex<HashMap<String, SocketAddr>>>) -> (Self, AskedLog) {
             let asked = Arc::new(Mutex::new(Vec::new()));
             (
                 Self {
@@ -591,5 +593,253 @@ mod direct_m0 {
         for handle in [feed_l1, feed_l2, serve_handle, redial_handle, echo_handle] {
             handle.abort();
         }
+    }
+
+    /// TRSP-05 dual-hosts target: the RFC 2606 reserved `.invalid` TLD —
+    /// unresolvable on all three OSes, zero system-hosts editing (Pitfall 2's
+    /// correction: never 127.0.0.2, whose macOS EADDRNOTAVAIL is empirical).
+    const INVALID_TARGET: &str = "corp-db.invalid:5432";
+    const INVALID_HOST: &str = "corp-db.invalid";
+    const INVALID_PORT: u16 = 5432;
+
+    /// TRSP-05 / D-09 / Pitfall 2: the target string crosses the hello VERBATIM
+    /// and is resolved and dialed ONLY on the remote side. The injected
+    /// recording resolver maps exactly ("corp-db.invalid", 5432) →
+    /// 127.0.0.1:<echo-port> (an address that exists only in the remote's
+    /// world), bytes flow to it, and the local world provably cannot resolve
+    /// the name (std ToSocketAddrs must fail — a local dial would die
+    /// instantly). Resolution/dialing is remote-only by proof, not by comment.
+    #[tokio::test]
+    async fn remote_only_resolution() {
+        let (l1, l1_addr) = bind().await;
+        let (l2, l2_addr) = bind().await;
+        let (echo, echo_addr) = bind().await;
+        let echo_handle = spawn_echo(echo);
+
+        let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
+        let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
+
+        let ready_landed = Arc::new(AtomicBool::new(false));
+        let l2_flag = ready_landed.clone();
+        let client_tx2 = client_tx.clone();
+        let feed_l1 = tokio::spawn(feeder(
+            l1,
+            ready_tx.clone(),
+            client_tx,
+            pullpipe::local::classify,
+        ));
+        let feed_l2 = tokio::spawn(feeder(l2, ready_tx, client_tx2, move |_| {
+            l2_flag.store(true, Ordering::SeqCst);
+            AcceptKind::Ready
+        }));
+
+        let serve_handle = tokio::spawn(serve(
+            client_rx,
+            ready_rx,
+            TargetAddr::parse_str(INVALID_TARGET).expect("fixture target parses"),
+        ));
+
+        // The recording resolver is built in the test scope so the asked-vector
+        // stays assertable while the redial loop holds a clone of the same
+        // handle (FixedResolver is Clone).
+        let mut fixture_map = HashMap::new();
+        fixture_map.insert(INVALID_TARGET.to_string(), echo_addr);
+        let (resolver, asked) = FixedResolver::new(fixture_map);
+        let remote_connect = TargetAddr::parse_str(&format!("127.0.0.1:{}", l2_addr.port()))
+            .expect("fixture connect parses");
+        let redial_handle = tokio::spawn(async move {
+            redial_loop(remote_connect, None, &resolver).await;
+        });
+
+        // Wait for the first ready dial, then one byte-identical round-trip.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !ready_landed.load(Ordering::SeqCst) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "remote_only_resolution: remote ready dial never landed on L2 within 10 s"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let mut client = TcpStream::connect(l1_addr)
+            .await
+            .expect("client connects to L1");
+        client
+            .write_all(PAYLOAD)
+            .await
+            .expect("client sends the payload");
+        let mut got = vec![0u8; PAYLOAD.len()];
+        client
+            .read_exact(&mut got)
+            .await
+            .expect("client reads its echo back");
+        assert_eq!(
+            got, PAYLOAD,
+            "remote_only_resolution: bytes must flow to the address only remote-side knowledge could reach"
+        );
+
+        // (a) the hello carried the target string VERBATIM: the resolver's
+        // recorded request is exactly ("corp-db.invalid", 5432) — one flow, one
+        // resolution, zero rewrites.
+        let recorded = asked.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec![(INVALID_HOST.to_string(), INVALID_PORT)],
+            "remote_only_resolution: the hello must carry the target VERBATIM across the boundary"
+        );
+
+        // (c) the local world cannot resolve the name: std ToSocketAddrs must
+        // fail — a local dial would die instantly, which is precisely what
+        // "resolution happens remotely only" means.
+        if let Ok(addrs) = (INVALID_HOST, INVALID_PORT).to_socket_addrs() {
+            let resolved: Vec<SocketAddr> = addrs.collect();
+            panic!(
+                "remote_only_resolution: the local world resolved {INVALID_HOST} to {resolved:?} — a local dial would succeed, so remote-only resolution is unproven"
+            );
+        }
+
+        for handle in [feed_l1, feed_l2, serve_handle, redial_handle, echo_handle] {
+            handle.abort();
+        }
+    }
+
+    /// One dial_timeout_applies leg: L1 production-classify feeder + serve, L2
+    /// always-Ready feeder, wait-for-ready, and the redial loop with the given
+    /// dial_timeout and target mapping, then one client whose read must observe
+    /// ErrorKind::ConnectionReset (the D-04 chain — the failure surfaces at the
+    /// CLIENT socket). `enforce_ceiling` arms the Some(1 s) leg's two caps: the
+    /// 8 s tokio::time::timeout OUTSIDE the D-07 assertion (a broken chain
+    /// panics at 8 s instead of hanging the suite) plus the 5 s client-side
+    /// Instant ceiling; the None leg's plain-connect path runs unwrapped (no
+    /// wrap, no panic — an instantly-refused port surfaces the same reset shape
+    /// promptly).
+    async fn run_dial_timeout_leg(
+        dial_timeout: Option<Duration>,
+        target_sock: SocketAddr,
+        enforce_ceiling: bool,
+    ) {
+        let (l1, l1_addr) = bind().await;
+        let (l2, l2_addr) = bind().await;
+
+        let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
+        let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
+
+        let ready_count = Arc::new(AtomicUsize::new(0));
+        let l2_count = ready_count.clone();
+        let client_tx2 = client_tx.clone();
+        let feed_l1 = tokio::spawn(feeder(
+            l1,
+            ready_tx.clone(),
+            client_tx,
+            pullpipe::local::classify,
+        ));
+        let feed_l2 = tokio::spawn(feeder(l2, ready_tx, client_tx2, move |_| {
+            l2_count.fetch_add(1, Ordering::SeqCst);
+            AcceptKind::Ready
+        }));
+
+        let serve_handle = tokio::spawn(serve(
+            client_rx,
+            ready_rx,
+            TargetAddr::parse_str(TARGET).expect("fixture target parses"),
+        ));
+
+        let mut fixture_map = HashMap::new();
+        fixture_map.insert(TARGET.to_string(), target_sock);
+        let remote_connect = TargetAddr::parse_str(&format!("127.0.0.1:{}", l2_addr.port()))
+            .expect("fixture connect parses");
+        let redial_handle = tokio::spawn(async move {
+            let (resolver, _asked) = FixedResolver::new(fixture_map);
+            redial_loop(remote_connect, dial_timeout, &resolver).await;
+        });
+
+        wait_for_ready_count(&ready_count, 1, "dial_timeout_applies").await;
+
+        let mut client = TcpStream::connect(l1_addr)
+            .await
+            .expect("client connects to L1");
+        let read_start = tokio::time::Instant::now();
+        let mut buf = [0u8; 128];
+        if enforce_ceiling {
+            // The 8 s Nyquist cap OUTSIDE the D-07 assertion: a correct chain
+            // always resolves the inner read (1 s timeout + RST propagation),
+            // so the wrapper never fires; Elapsed panics — a broken D-04/D-02
+            // chain fails at 8 s instead of hanging until the CI job timeout.
+            let capped = tokio::time::timeout(Duration::from_secs(8), client.read(&mut buf)).await;
+            match capped {
+                Ok(read) => {
+                    match read {
+                        Ok(0) => panic!(
+                            "dial_timeout_applies: client was closed gracefully (Ok(0)) — the timed-out dial must surface as a Reset (D-04)"
+                        ),
+                        Ok(n) => {
+                            panic!("dial_timeout_applies: client received {n} unexpected bytes")
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+                        Err(e) => panic!(
+                            "dial_timeout_applies: client must observe ErrorKind::ConnectionReset (D-04 chain), got {e:?}"
+                        ),
+                    }
+                    assert!(
+                        read_start.elapsed() <= Duration::from_secs(5),
+                        "dial_timeout_applies: the reset arrived after {:?}, beyond the fixed 5 s client-side ceiling — the 1 s timeout failed to bound the dial",
+                        read_start.elapsed()
+                    );
+                }
+                Err(_) => panic!(
+                    "dial_timeout_applies: the client read never resolved within 8 s — the D-04 reset chain never completed (the Elapsed path fails the fixture fast instead of hanging)"
+                ),
+            }
+        } else {
+            // None leg: plain-connect path, no wrap, no panic — the instantly-
+            // refused port surfaces the same ConnectionReset shape promptly
+            // through the D-04 chain.
+            match client.read(&mut buf).await {
+                Ok(0) => panic!(
+                    "dial_timeout_applies: None leg — client was closed gracefully (Ok(0)); the refused target dial must surface as a Reset"
+                ),
+                Ok(n) => {
+                    panic!("dial_timeout_applies: None leg — client received {n} unexpected bytes")
+                }
+                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+                Err(e) => panic!(
+                    "dial_timeout_applies: None leg — client must observe ErrorKind::ConnectionReset (D-04 chain), got {e:?}"
+                ),
+            }
+        }
+
+        // redial_loop never returns: abort it explicitly so every passing path
+        // completes (on the Elapsed-panic path the #[tokio::test] runtime
+        // teardown drops the spawned task, so the suite still terminates —
+        // failing fast, never hanging).
+        for handle in [feed_l1, feed_l2, serve_handle, redial_handle] {
+            handle.abort();
+        }
+    }
+
+    /// D-03 behavioral half, bounded with a named observable: with the redial
+    /// loop spawned at dial_timeout = Some(1 s) and a TEST-NET non-routable
+    /// target (192.0.2.1:45678, RFC 5737 — never bound, never reachable), the
+    /// LOCAL client's read observes Err(ErrorKind::ConnectionReset) within a
+    /// fixed 5 s ceiling — the D-04 chain completing (the 1 s timeout kills the
+    /// dial, the remote resets the ready half, the local pump's error path
+    /// resets the client half), measured client-side with an Instant deadline
+    /// and wrapped caps as prescribed — and the None leg completes with the same
+    /// reset shape against an instantly-refused port (plain-connect path, no
+    /// wrap, no panic; the 0⇒None/n⇒Some mapping itself is locked at unit level
+    /// by 02-02's dial_timeout_binding).
+    #[tokio::test]
+    async fn dial_timeout_applies() {
+        // Some(1 s) leg: TEST-NET non-routable — the connect attempt is always
+        // cancelled at 1 s by the shipped timeout wrapper.
+        let test_net = SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 45678));
+        run_dial_timeout_leg(Some(Duration::from_secs(1)), test_net, true).await;
+
+        // None leg: an instantly-refused reserved-then-dropped port (task 1's
+        // deterministic refusal, never a blackhole) — the plain-connect branch
+        // executes end-to-end without the timeout wrapper.
+        let (refuse, refused_addr) = bind().await;
+        drop(refuse);
+        run_dial_timeout_leg(None, refused_addr, false).await;
     }
 }

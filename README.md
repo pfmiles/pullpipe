@@ -39,6 +39,10 @@ The three build-matrix commands, as proven on the dev machine:
 
 Release Windows (`x86_64-pc-windows-msvc`) binaries build in CI on the `windows-latest` (x64 MSVC) GitHub Actions runner — never a local cross-build. CI runs `cargo fmt --check`, `cargo clippy -D warnings`, and `cargo test --all-targets` on ubuntu/macos/windows, and a musl-static ubuntu job whose `file` check machine-verifies the `statically linked` claim of the Linux artifact.
 
+## Direct mode (M0)
+
+Connections to the local listener must come from 127.0.0.1 — the remote role must run on another machine, and same-host remote forwarding is unsupported in direct mode (M0). A connection arriving from a non-loopback address (only reachable with --allow-non-loopback) is classified as a ready connection and logged, never silently dropped.
+
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE).
