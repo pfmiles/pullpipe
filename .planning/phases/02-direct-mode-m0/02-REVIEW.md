@@ -34,7 +34,7 @@ The defects found cluster in three places: (1) `TargetAddr::parse_str` accepts a
 
 ## Critical Issues
 
-### CR-01 — `TargetAddr::parse_str` accepts empty hosts; T-2-01's "host non-empty" validation does not exist, and an empty host dials the remote's own loopback
+### CR-01: `TargetAddr::parse_str` accepts empty hosts; T-2-01's "host non-empty" validation does not exist, and an empty host dials the remote's own loopback
 
 - **File/line:** `src/cli.rs:29-37` (fallback branch, esp. line 32 `let host = h.trim_matches(['[', ']']);`), interacting with `src/pump.rs:112-115` (read_hello chain) and `src/remote.rs:92-99` (resolve + dial).
 - **Issue:** The 02-SECURITY.md threat register (T-2-01, line 35) claims the hello validation chain includes `TargetAddr::parse_str (host non-empty, port 1..=65535, port 0 rejected)` and marks it "Verified: src/pump.rs:92-113". That claim is false: `parse_str(":5432")` — and the whole `read_hello` → re-parse → resolve → dial chain — accepts an **empty host** (`rsplit_once(':')` yields `("", "5432")`, the bracket-trim leaves `""`, and no emptiness check exists). Empirically verified on the dev macOS host: `getaddrinfo("", 5432)` returns `[('127.0.0.1', 5432), ('::1', 5432)]` — i.e., an empty host **resolves to loopback**. Consequence: an operator typo `--target ":5432"` (or TOML `target = ":5432"`) is accepted by the CLI, crosses the hello verbatim, and the **remote dials `127.0.0.1:5432` on the remote machine** — client bytes get silently pumped into whatever service listens on the remote's own loopback instead of the intended target. This is silent traffic misdelivery, and it falsifies the register's stated security control (a target the register claims is rejected "never dials" — here it *does* dial). Related amplifications from the same probe: `"0"` → `0.0.0.0` (connecting to 0.0.0.0 also lands on the local machine on POSIX), `"127.1"` and `"2130706433"` → `127.0.0.1`; none are rejected by `parse_str`. The behavior is also OS-divergent (macOS dials loopback; Windows likely errors), so the same config dials different hosts per OS.
@@ -51,7 +51,7 @@ The defects found cluster in three places: (1) `TargetAddr::parse_str` accepts a
 
 ## Warnings
 
-### WR-01 — `write_hello` panics (process abort) on targets longer than `MAX_TARGET_LEN`; length enforcement is debug-only
+### WR-01: `write_hello` panics (process abort) on targets longer than `MAX_TARGET_LEN`; length enforcement is debug-only
 
 - **File/line:** `src/pump.rs:82-90` — `debug_assert!` at line 84, `as u16` truncation at line 87, unchecked slice at line 88.
 - **Issue:** `MAX_TARGET_LEN` (512) is enforced only by `debug_assert!`, which vanishes in release builds. The CLI/TOML paths (`src/cli.rs:87-89`, `src/config.rs:123`) accept target strings of arbitrary length, so `pullpipe local --listen 127.0.0.1:10400 --target aaaa…(600×a)…:1111` reaches `write_hello` in `src/local.rs:98`. With `bytes.len() = 600`, `buf[3..3 + bytes.len()]` indexes a 515-byte stack array (`[0u8; 3 + MAX_TARGET_LEN]`) → slice-out-of-range panic; the cast `bytes.len() as u16` additionally truncates for multi-KiB inputs. Since `[profile.release] panic = "abort"` (Cargo.toml:39), the shipped binary hard-aborts; in `run()` the `serve` future is being polled inside `tokio::select!` (`src/local.rs:142`), so the whole local process dies on a value the CLI parser itself accepted without any length hint.
@@ -70,7 +70,7 @@ The defects found cluster in three places: (1) `TargetAddr::parse_str` accepts a
   ```
   (Plus the existing resets in `src/local.rs:98-101` already handle the returned error.) Or reject over-long targets at `TargetAddr::parse_str`. Either way, the reader-side cap (512) must be matched by a real writer-side/parse-side cap, not an assert.
 
-### WR-02 — Redial-loop liveness is not guaranteed: unbounded ready-connect and hello read can freeze the loop forever
+### WR-02: Redial-loop liveness is not guaranteed: unbounded ready-connect and hello read can freeze the loop forever
 
 - **File/line:** `src/remote.rs:73-75` (`TcpStream::connect` with no deadline) and `src/remote.rs:77-87` / `src/pump.rs:96-116` (`read_hello` with no deadline).
 - **Issue:** The review discipline for this phase requires "redial-loop liveness (fixed 2s rhythm, loop must not exit)". The loop itself never exits (good), but a single iteration can hang forever: (a) a peer that completes the ready TCP handshake and then sends fewer than 3 bytes and stalls pins `read_exact` permanently — `read_hello` has no timeout and the loop never reaches its `sleep(REDIAL_INTERVAL)`, so the remote **never redials again** until killed. Trigger: connecting the remote to a wrong/stale `--connect` endpoint, port-squatting on the local listen port, or an on-path host in the trusted-LAN model (M0 has no auth — T-2-07). (b) The ready connect itself is unbounded: a blackholed route puts the OS connect timeout (~75–130 s) inside every iteration, violating the fixed-2s rhythm for that window. This is also a disconnect from `--dial-timeout`, which covers only the *target* dial (D-03), leaving the ready hop undefended.
@@ -94,7 +94,7 @@ The defects found cluster in three places: (1) `TargetAddr::parse_str` accepts a
   ```
   The timeout value should exceed `READY_WAIT` (1 s) plus connect latency so a normal flow is never clipped.
 
-### WR-03 — `feeder` blocks on the client channel, parking the next ready dial in the OS backlog past `READY_WAIT` (spurious client resets)
+### WR-03: `feeder` blocks on the client channel, parking the next ready dial in the OS backlog past `READY_WAIT` (spurious client resets)
 
 - **File/line:** `src/local.rs:68-70` (`let _ = client_tx.send((sock, peer)).await;`).
 - **Issue:** Both channels are capacity 1 (`src/local.rs:139-140`). While `serve` sits in its `timeout(READY_WAIT, ready_rx.recv())` window it does not consume `client_rx`; a second client fills the 1-slot buffer and a third client makes the feeder **await the send**, freezing `listener.accept()`. The remote's re-dial arriving in exactly that window stays in the OS accept backlog instead of being pooled, `serve`'s 1 s timeout expires, and a client is reset **despite the remote actually being ready mid-window** — directly contradicting D-02's intent that a re-dial landing inside the window serves the waiting client. The freeze also delays every subsequent accept by up to `READY_WAIT`. Narrow but real: any 2+ concurrent client connects within a 1 s window can trigger the spurious reset.
@@ -109,7 +109,7 @@ The defects found cluster in three places: (1) `TargetAddr::parse_str` accepts a
   ```
   (consistent with the `try_reserve` pattern at `src/local.rs:60-66` and the D-01 one-connection ceiling), or restructure the feeder with a `tokio::select!` arm so accepts always win over a blocked send.
 
-### WR-04 — Accept-error `continue` without backoff or logging: silent 100%-CPU busy spin
+### WR-04: Accept-error `continue` without backoff or logging: silent 100%-CPU busy spin
 
 - **File/line:** `src/local.rs:52-55`.
 - **Issue:** On a persistent accept error (e.g., `EMFILE` fd exhaustion — which can persist for minutes), `listener.accept()` fails *immediately* and the loop `continue`s at full speed: one core pegged, zero log lines, and — worse — every arriving client silently backlog-then-RSTs with no diagnostic. "A single accept error is not fatal" is correct, but error *storms* need a log line and a yield.
@@ -123,7 +123,7 @@ The defects found cluster in three places: (1) `TargetAddr::parse_str` accepts a
   ```
   (Consider rate-limiting the warn to one line per storm via a `tracing::warn!` at INFO-filtered sites only.)
 
-### WR-05 — `dial_ready_and_serve`'s hello re-parse error path returns without `reset(&ready)`, violating its own documented T2/D-04 invariant
+### WR-05: `dial_ready_and_serve`'s hello re-parse error path returns without `reset(&ready)`, violating its own documented T2/D-04 invariant
 
 - **File/line:** `src/remote.rs:90-91` (contrast with the comment at `src/remote.rs:88-89`: "From here on every failure is a target-stage failure: reset the ready half").
 - **Issue:** `TargetAddr::parse_str(&target_str).map_err(...)?` bails out without calling `reset(&ready)`, so the ready half would be dropped with a graceful FIN rather than the D-04 RST chain. Reachability today: *provably none* — `read_hello` (src/pump.rs:112-115) already ran the identical pure parser over the identical string and only returns `Some` on success, and `TargetAddr::parse_str` is deterministic (no state, no IO). It is nevertheless a latent trap: the invariant is stated in the adjacent comment, and any future divergence (M1 yamux swap, parser change) silently degrades D-04's "client observes ConnectionReset" contract into a graceful close.
@@ -141,12 +141,12 @@ The defects found cluster in three places: (1) `TargetAddr::parse_str` accepts a
 
 ## Info
 
-### IN-01 — `CloseReason::Io(io::ErrorKind)` is a dead variant; every pump error is reported as `ResetByPeer`
+### IN-01: `CloseReason::Io(io::ErrorKind)` is a dead variant; every pump error is reported as `ResetByPeer`
 
 - **File/line:** `src/pump.rs:43-47` vs `src/pump.rs:61-78`.
 - **Issue:** The error arm of `pump` always constructs `CloseReason::ResetByPeer(e.kind())`, including for non-reset kinds (`TimedOut`, `Interrupted`, `UnexpectedEof`, …); `CloseReason::Io` is never constructed anywhere in src/ or tests. Harmless now (all error kinds genuinely lead to resets of both halves, and the D-06 line formats the kind either way), but the enum advertises a classification the code never performs, and the warning-shape mismatch could confuse a later D-06/JSONL consumer. Suggest either classifying non-reset kinds under `Io`, or removing the variant until needed.
 
-### IN-02 — `tests/direct_m0.rs:694-695`: blocking std `ToSocketAddrs` lookup inside the single-threaded async test runtime
+### IN-02: `tests/direct_m0.rs:694-695`: blocking std `ToSocketAddrs` lookup inside the single-threaded async test runtime
 
 - **File/line:** `tests/direct_m0.rs:694-695` (`(INVALID_HOST, INVALID_PORT).to_socket_addrs()`).
 - **Issue:** `#[tokio::test]` runs on a current-thread runtime; this std (blocking) DNS probe stalls the only worker for the OS resolver timeout if the fixture's network has a slow/hanging DNS instead of the expected instant NXDOMAIN for `.invalid`. It cannot make a correct implementation fail (an Err passes the guard), so it is not flaky — but on a degraded network it adds resolver-timeout latency to the whole suite. Consider `tokio::task::spawn_blocking` or asserting against the injected resolver instead.
