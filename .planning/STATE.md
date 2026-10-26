@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 02
 current_phase_name: Direct Mode (M0)
-status: executing
-stopped_at: Completed 02-02-PLAN.md
-last_updated: "2026-10-26T08:33:09.611Z"
+status: verifying
+stopped_at: Completed 02-03-PLAN.md
+last_updated: "2026-10-26T08:47:55.873Z"
 last_activity: 2026-10-26
 last_activity_desc: Phase 02 execution started
-state_head: 22068d00364b69fb8a013e87d6b67874bead9299
+state_head: 86c859488ca6ef64d4dac62e7d8c245216bd3152
 progress:
   total_phases: 5
   completed_phases: 1
   total_plans: 7
-  completed_plans: 6
+  completed_plans: 7
 milestone_name: milestone
 ---
 
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-10-23)
 
 Phase: 02 (Direct Mode (M0)) — EXECUTING
 Plan: 3 of 3
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-10-26 — Phase 02 execution started
 
 Progress: [██░░░░░░░░] 20%
@@ -66,6 +66,7 @@ Progress: [██░░░░░░░░] 20%
 | Phase 01 P01-04 | 15 min | 3 tasks | 3 files |
 | Phase 02 P02-01 | 12 min | 2 tasks | 9 files |
 | Phase 02 P02-02 | 3 | 3 tasks | 3 files |
+| Phase 02 P02-03 | 11 min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -87,6 +88,10 @@ Recent decisions affecting current work:
 - [Phase 02]: checkpoint:decision resolved by user: dial-timeout-as-locked — D-03 published exactly as recorded in 02-CONTEXT.md: remote role only, value_name SECS, default 10 s, 0 = no explicit timeout (OS default); no symmetric local flag (RESEARCH OQ2 default-no); door confirmed once, never re-opened.
 - [Phase 02]: 02-02 run() owns the only flag->Duration mapping: let dial_timeout = timeout_from_flag(args.dial_timeout) bound before the select! and passed into redial_loop; 0 reaches dial_ready_and_serve plain-connect arm (no timeout wrap), n wraps tokio::time::timeout(n) per Example 5.
 - [Phase 02]: D-11 byte-identity held: REMOTE_EXAMPLE const is byte-identical to BOTH shipped after_help remote example lines (pullpipe remote --connect 192.168.1.20:9000 --dial-timeout 10), locked by the EXAMPLE-LOCKSTEP-OK grep gate on cli.rs + cli_surface.rs.
+- [Phase 02]: 02-03: dial_fail's refused-port -> echo swap rides a shared Arc<Mutex<HashMap>> inside the 02-01 FixedResolver (new_shared); recording asked-vector and new() call sites stay byte-identical.
+- [Phase 02]: 02-03: post-failure/post-flow readiness polled via the L2 accept counter (wait_for_ready_count, 10 s deadline panics naming the fixture) — the capacity-1 ready pool exposes no state outside serve, and a connect before a satisfied poll would be reset even on a correct implementation.
+- [Phase 02]: 02-03: README Direct mode (M0) section is heading + one paragraph carrying exactly the two locked classification-boundary sentences verbatim (plan's fenced-console style read as document-style match).
+- [Phase 02]: 02-03: five runtime proofs (dial_fail/bounded_wait/redial/remote_only/dial_timeout) are unrun-verify on the dev host (Xcode-license link block, WINDOWS entries 6-7); attempted, never claimed passed, never weakened — 3-OS CI authoritative per the locked local-red/CI-green contract.
 
 ### Pending Todos
 
@@ -111,6 +116,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-10-26T08:33:00.777Z
-Stopped at: Completed 02-02-PLAN.md
+Last session: 2026-10-26T08:47:55.831Z
+Stopped at: Completed 02-03-PLAN.md
 Resume file: None

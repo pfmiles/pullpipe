@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 5
+open_count: 7
 waived_count: 0
 fixed_count: 0
-total_count: 5
-last_updated: 2026-10-26T08:30:32.148Z
+total_count: 7
+last_updated: 2026-10-26T08:46:30.817Z
 ---
 
 # Broken Windows Ledger
@@ -20,6 +20,8 @@ last_updated: 2026-10-26T08:30:32.148Z
 | 3 | 02 | unrun-verify | tests/pump_m0.rs | 1 | t1_halfclose/t2_fin_vs_rst/hello_roundtrip/nodelay_helper could not run locally (dev-host Xcode license link block); 3-OS CI authoritative | open |  | 2026-10-26T08:04:09.800Z |  |
 | 4 | 02 | unrun-verify | src/cli.rs | 115 | task-2 binary gates unrun: remote --help naming --dial-timeout/[default: 10] and --dial-timeout abc/-1 exit-2 spawn checks need a fresh binary, but the dev-host Xcode license blocks linking (cc exit 69); the stale Oct-21 binary cannot exercise the new surface (its exit-2 was an unknown-argument rejection, disqualified); 3-OS CI authoritative | open |  | 2026-10-26T08:29:25.945Z |  |
 | 5 | 02 | unrun-verify | tests/cli_surface.rs | 1 | help_per_role/dial_timeout_parse/dial_timeout_binding could not run locally: dev-host Xcode license blocks linking every test binary (cc exit 69), same block as WINDOWS entries 2-3; EXAMPLE-LOCKSTEP-OK grep passes locally; spawn suite 3-OS CI authoritative | open |  | 2026-10-26T08:30:32.148Z |  |
+| 6 | 02 | unrun-verify | tests/direct_m0.rs |  | Task 1 verifies (dial_fail_resets_client_keeps_listener, bounded_wait_reset, redial_keeps_ready) attempted but could not run: dev-host cc refuses fresh links (Xcode license, exit 69); 3-OS CI authoritative per the locked local-red/CI-green contract | open |  | 2026-10-26T08:46:30.631Z |  |
+| 7 | 02 | unrun-verify | tests/direct_m0.rs |  | Task 2 verifies (remote_only_resolution, dial_timeout_applies) attempted but could not run: dev-host cc refuses fresh links (Xcode license, exit 69); 3-OS CI authoritative per the locked local-red/CI-green contract | open |  | 2026-10-26T08:46:30.817Z |  |
 
 ````json
 [
@@ -85,6 +87,32 @@ last_updated: 2026-10-26T08:30:32.148Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-10-26T08:30:32.148Z",
+    "resolved_at": null,
+    "milestone": "v0.1.0"
+  },
+  {
+    "id": 6,
+    "kind": "unrun-verify",
+    "phase": "02",
+    "file": "tests/direct_m0.rs",
+    "line": null,
+    "description": "Task 1 verifies (dial_fail_resets_client_keeps_listener, bounded_wait_reset, redial_keeps_ready) attempted but could not run: dev-host cc refuses fresh links (Xcode license, exit 69); 3-OS CI authoritative per the locked local-red/CI-green contract",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-10-26T08:46:30.631Z",
+    "resolved_at": null,
+    "milestone": "v0.1.0"
+  },
+  {
+    "id": 7,
+    "kind": "unrun-verify",
+    "phase": "02",
+    "file": "tests/direct_m0.rs",
+    "line": null,
+    "description": "Task 2 verifies (remote_only_resolution, dial_timeout_applies) attempted but could not run: dev-host cc refuses fresh links (Xcode license, exit 69); 3-OS CI authoritative per the locked local-red/CI-green contract",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-10-26T08:46:30.817Z",
     "resolved_at": null,
     "milestone": "v0.1.0"
   }

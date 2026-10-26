@@ -63,7 +63,7 @@ Plans:
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [x] 02-02-PLAN.md — D-03 one-way door: --dial-timeout CLI contract (checkpoint:decision) + spawn-level cli_surface extension (TRSP-03, TRSP-05)
-- [ ] 02-03-PLAN.md — direct_m0 failure/redial fixtures, TRSP-05 dual-hosts proof, D-03 in-process timeout bound, README classification note (TRSP-03, TRSP-05)
+- [x] 02-03-PLAN.md — direct_m0 failure/redial fixtures, TRSP-05 dual-hosts proof, D-03 in-process timeout bound, README classification note (TRSP-03, TRSP-05)
 
 ### Phase 3: Multiplexing & Concurrency (M1)
 
@@ -129,7 +129,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Scaffolding & Toolchain | 4/4 | Complete    | 2026-10-23 |
-| 2. Direct Mode (M0) | 2/3 | In Progress | - |
+| 2. Direct Mode (M0) | 3/3 | In Progress | - |
 | 3. Multiplexing & Concurrency (M1) | TBD | Not started | - |
 | 4. Relay + Pairing + Crypto + Reconnect (M2) | TBD | Not started | - |
 | 5. Polish (M3) | TBD | Not started | - |
