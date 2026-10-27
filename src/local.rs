@@ -40,9 +40,10 @@ pub fn classify(peer: IpAddr) -> AcceptKind {
 /// The SINGLE accept loop on the listener (Pattern 4: feeder accepts, serve
 /// consumes — nothing else accepts on this listener). Ready ⇒ try_send into the
 /// pool; a full pool resets the extra dial with one INFO line (newest never
-/// replaces, D-01's same-time ceiling). Client ⇒ the (socket, peer) pair crosses
-/// the client channel to serve's bounded-wait path — no accept is ever parked on
-/// an unhandled branch (BLOCKER-1 completion).
+/// replaces, D-01's same-time ceiling). Client ⇒ try_send into the handoff
+/// channel; a full client queue resets the overflow newcomer (the same D-01
+/// ceiling, WR-03) so the accept loop never parks on a blocked send — no accept
+/// is ever frozen out of the loop (BLOCKER-1 completion).
 pub async fn feeder(
     listener: TcpListener,
     ready_tx: mpsc::Sender<TcpStream>,
@@ -66,7 +67,20 @@ pub async fn feeder(
                 }
             }
             AcceptKind::Client => {
-                let _ = client_tx.send((sock, peer)).await;
+                // try_reserve, never send().await (WR-03): a full client queue
+                // (capacity 1) resets the overflow newcomer with one INFO line,
+                // the same ownership-keeping pattern as the ready pool arm.
+                // Blocking here would freeze listener.accept(), so a ready dial
+                // landing mid-window would sit in the OS backlog and serve's
+                // READY_WAIT would expire on a client the remote was actually
+                // ready to serve — D-02's spurious reset.
+                match client_tx.try_reserve() {
+                    Ok(permit) => permit.send((sock, peer)),
+                    Err(_) => {
+                        reset(&sock);
+                        tracing::info!("client queue full; reset accept from {peer}");
+                    }
+                }
             }
         }
     }
