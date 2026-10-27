@@ -35,10 +35,11 @@ pub fn reset(s: &TcpStream) {
     let _ = SockRef::from(s).set_linger(Some(Duration::ZERO));
 }
 
-/// Why a flow ended. `Io` carries a plain `io::ErrorKind` (the same `kind()`
-/// provenance `ResetByPeer` already uses) so the enum can derive Debug + Clone +
-/// Copy — the plan-mandated narrowing of Example 1's `Io(io::Error)`, behaviorally
-/// inert.
+/// Why a flow ended. Both error variants carry the plain `io::ErrorKind` (the
+/// same `kind()` provenance) so the enum can derive Debug + Clone + Copy — the
+/// plan-mandated narrowing of Example 1's `Io(io::Error)`. Peer-driven abnormal
+/// terminations report under `ResetByPeer`; every other error kind reports under
+/// `Io` so the D-06 close line names the real termination cause (IN-01).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseReason {
     Graceful,
@@ -68,10 +69,25 @@ pub async fn pump(mut client: TcpStream, mut target: TcpStream) -> PumpReport {
         Err(e) => {
             reset(&client);
             reset(&target);
+            let kind = e.kind();
+            // IN-01: report the real termination cause — peer-driven abnormal
+            // terminations keep ResetByPeer, everything else (TimedOut,
+            // UnexpectedEof, Interrupted, ...) reports under Io instead of the
+            // old uniform ResetByPeer.
+            let reason = if matches!(
+                kind,
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+            ) {
+                CloseReason::ResetByPeer(kind)
+            } else {
+                CloseReason::Io(kind)
+            };
             PumpReport {
                 client_to_target: 0,
                 target_to_client: 0,
-                reason: CloseReason::ResetByPeer(e.kind()),
+                reason,
             }
         }
     }
