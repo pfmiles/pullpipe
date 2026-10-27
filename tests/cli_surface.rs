@@ -127,6 +127,32 @@ mod cli_surface {
     }
 
     #[test]
+    fn target_empty_host_rejected() {
+        // CR-01 unit leg: the parser itself rejects empty and whitespace-padded
+        // hosts, so no dial path (CLI value_parser, TOML config, remote hello
+        // re-parse) can ever carry one — an empty host resolves to the dialing
+        // machine's own loopback inside getaddrinfo.
+        for bad in [":5432", ":443", " :443", "[ ]:80", "\t:1"] {
+            assert!(
+                pullpipe::cli::TargetAddr::parse_str(bad).is_err(),
+                "CR-01: target {bad:?} must be rejected at parse time"
+            );
+        }
+
+        // CR-01 CLI leg: --target ':5432' must fail at CLI parse time (clap usage
+        // error, exit 2) — the typo never crosses the hello, never dials.
+        pullpipe()
+            .args(["local", "--listen", "127.0.0.1:54321", "--target", ":5432"])
+            .assert()
+            .failure()
+            .code(2)
+            .stderr(
+                predicate::str::contains("--target")
+                    .and(predicate::str::contains("host must be non-empty")),
+            );
+    }
+
+    #[test]
     fn dial_timeout_parse() {
         // (a) non-integer value → exit 2, stderr names --dial-timeout
         // (clap's u64 value_parser rejects it at parse time)

@@ -30,6 +30,16 @@ impl TargetAddr {
             .rsplit_once(':')
             .ok_or_else(|| format!("expected HOST:PORT, got {s:?}"))?;
         let host = h.trim_matches(['[', ']']);
+        // T-2-01: an empty host resolves to loopback inside getaddrinfo (empirically
+        // verified on macOS: getaddrinfo("") == 127.0.0.1/::1) — a ":5432" typo
+        // would otherwise make the REMOTE dial its own loopback. Reject empty and
+        // whitespace-padded hosts here so every parse path (CLI value_parser, TOML
+        // config, remote hello re-parse) fails before any dial.
+        if host.is_empty() || host.trim() != host {
+            return Err(format!(
+                "host must be non-empty and must not have surrounding whitespace, got {s:?}"
+            ));
+        }
         let port: u16 = p.parse().map_err(|_| format!("invalid port {p:?}"))?;
         if port == 0 {
             return Err("port must be 1..=65535".into());
