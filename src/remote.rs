@@ -109,9 +109,17 @@ async fn dial_ready_and_serve<R: TargetResolver>(
         }
     };
     // From here on every failure is a target-stage failure: reset the ready half
-    // (D-08) and log the target + reason (D-04).
-    let target = TargetAddr::parse_str(&target_str)
-        .map_err(|e| anyhow::anyhow!("invalid target in hello: {e}"))?;
+    // (D-08) and log the target + reason (D-04) — the hello re-parse included
+    // (WR-05): read_hello already validated the same string, but any future
+    // divergence between the two parsers must still emit the D-04 RST chain,
+    // never a graceful close.
+    let target = match TargetAddr::parse_str(&target_str) {
+        Ok(t) => t,
+        Err(e) => {
+            reset(&ready);
+            return Err(anyhow::anyhow!("invalid target in hello: {e}"));
+        }
+    };
     let addrs = match resolver.resolve(&target.host, target.port).await {
         Ok(addrs) => addrs,
         Err(e) => {
