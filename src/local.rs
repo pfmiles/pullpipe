@@ -51,8 +51,13 @@ pub async fn feeder(
     classify: impl Fn(IpAddr) -> AcceptKind,
 ) {
     loop {
+        // WR-04: a single accept error is not fatal, but a persistent storm
+        // (EMFILE fd exhaustion can last minutes) must not hot-spin the core
+        // with zero diagnostics — log once per failure and yield briefly.
         let Ok((sock, peer)) = listener.accept().await else {
-            continue; // a single accept error is not fatal to the loop
+            tracing::warn!("listener.accept failed; backing off briefly before retrying");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
         };
         match classify(peer.ip()) {
             AcceptKind::Ready => {
