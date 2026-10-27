@@ -22,7 +22,7 @@ status: all_fixed
 
 ## Fixed Issues
 
-### CR-01: `TargetAddr::parse_str` accepts empty hosts; T-2-01's "host non-empty" validation does not exist
+### CR-01: `TargetAddr::parse_str` accepts empty hosts; T-2-01's "host non-empty" validation does not exist, and an empty host dials the remote's own loopback
 
 **Files modified:** `src/cli.rs`, `tests/cli_surface.rs`, `.planning/phases/02-direct-mode-m0/02-SECURITY.md`
 **Commit:** 5dfad7b
@@ -40,7 +40,7 @@ status: all_fixed
 **Commit:** d71a654
 **Applied fix:** Added a new named constant `READY_OP_TIMEOUT = 15 s` (no locked constant changed) and wrapped both ready-leg awaits (`TcpStream::connect` and `read_hello`) in `tokio::time::timeout`. On expiry the ready half is reset and the attempt fails, falling through to the existing fixed `REDIAL_INTERVAL` sleep — the D-05 2 s rhythm survives every failure mode, and a stalling/blackholed peer can no longer pin the loop.
 
-### WR-03: `feeder` blocks on the client channel, parking the next ready dial in the OS backlog past `READY_WAIT`
+### WR-03: `feeder` blocks on the client channel, parking the next ready dial in the OS backlog past `READY_WAIT` (spurious client resets)
 
 **Files modified:** `src/local.rs`
 **Commit:** 684b57e
@@ -52,7 +52,7 @@ status: all_fixed
 **Commit:** 7ae9c00
 **Applied fix:** The accept-error path now logs `tracing::warn!("listener.accept failed; backing off briefly before retrying")` and sleeps 50 ms before `continue` — error storms (e.g. EMFILE) are visible in the log and capped at ~20 lines/s instead of a silent full-speed spin. No payload data is logged.
 
-### WR-05: `dial_ready_and_serve`'s hello re-parse error path returns without `reset(&ready)`
+### WR-05: `dial_ready_and_serve`'s hello re-parse error path returns without `reset(&ready)`, violating its own documented T2/D-04 invariant
 
 **Files modified:** `src/remote.rs`
 **Commit:** 4e54e91
