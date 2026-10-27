@@ -39,6 +39,15 @@ impl TargetResolver for GetAddrInfo {
 /// heartbeat (all Phase 4 territory).
 pub const REDIAL_INTERVAL: Duration = Duration::from_secs(2);
 
+/// WR-02: an upper bound on the two ready-leg awaits (connect + hello read) of
+/// one dial attempt. 15 s is comfortably above READY_WAIT (1 s) + LAN connect
+/// latency, so a healthy flow is never clipped, while a stalling peer (TCP
+/// handshake done, then silence) or a blackholed route can no longer freeze
+/// the re-dial loop forever: on expiry the attempt fails, the ready half is
+/// reset, and the loop falls through to the fixed REDIAL_INTERVAL tick — the
+/// D-05 2 s rhythm survives every failure mode.
+const READY_OP_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Fixed-interval re-dial (D-01/D-05): one dial attempt per iteration; after a
 /// completed flow the loop sleeps the fixed interval before the next ready dial
 /// (the D-02 bounded wait absorbs that window), a failed attempt logs one line and
@@ -62,27 +71,41 @@ pub async fn redial_loop<R: TargetResolver>(
 
 /// One ready-dial attempt (Example 5): dial the local end, configure, read and
 /// validate the hello, resolve the target via the seam, dial it under the D-03
-/// timeout, then pump until close with the D-06 close line. Every target-stage
-/// failure resets the ready half so the local pump propagates the RST to the
-/// client (D-04: one INFO line naming the target string and the reason).
+/// timeout, then pump until close with the D-06 close line. The two ready-leg
+/// awaits (ready connect + hello read) are bounded by READY_OP_TIMEOUT (WR-02)
+/// so a stalling peer costs at most one attempt, never the loop. Every
+/// target-stage failure resets the ready half so the local pump propagates the
+/// RST to the client (D-04: one INFO line naming the target string and the
+/// reason).
 async fn dial_ready_and_serve<R: TargetResolver>(
     local: &TargetAddr,
     dial_timeout: Option<Duration>,
     resolver: &R,
 ) -> anyhow::Result<()> {
-    let mut ready = TcpStream::connect((local.host.as_str(), local.port))
-        .await
-        .map_err(|e| anyhow::anyhow!("ready dial to {local} failed: {e}"))?;
+    let mut ready = match tokio::time::timeout(
+        READY_OP_TIMEOUT,
+        TcpStream::connect((local.host.as_str(), local.port)),
+    )
+    .await
+    {
+        Ok(Ok(sock)) => sock,
+        Ok(Err(e)) => anyhow::bail!("ready dial to {local} failed: {e}"),
+        Err(_) => anyhow::bail!("ready dial to {local} timed out"),
+    };
     configure_tcp(&ready)?;
-    let target_str = match read_hello(&mut ready).await {
-        Ok(Some(target)) => target,
-        Ok(None) => {
+    let target_str = match tokio::time::timeout(READY_OP_TIMEOUT, read_hello(&mut ready)).await {
+        Ok(Ok(Some(target))) => target,
+        Ok(Ok(None)) => {
             reset(&ready);
             anyhow::bail!("hello rejected (bad version/length/encoding or invalid target)");
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             reset(&ready);
             anyhow::bail!("hello read failed: {e}");
+        }
+        Err(_) => {
+            reset(&ready);
+            anyhow::bail!("hello read timed out");
         }
     };
     // From here on every failure is a target-stage failure: reset the ready half
