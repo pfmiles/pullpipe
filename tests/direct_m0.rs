@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -607,7 +607,7 @@ mod direct_m0 {
     /// recording resolver maps exactly ("corp-db.invalid", 5432) →
     /// 127.0.0.1:<echo-port> (an address that exists only in the remote's
     /// world), bytes flow to it, and the local world provably cannot resolve
-    /// the name (std ToSocketAddrs must fail — a local dial would die
+    /// the name (async lookup_host must fail — a local dial would die
     /// instantly). Resolution/dialing is remote-only by proof, not by comment.
     #[tokio::test]
     async fn remote_only_resolution() {
@@ -688,10 +688,18 @@ mod direct_m0 {
             "remote_only_resolution: the hello must carry the target VERBATIM across the boundary"
         );
 
-        // (c) the local world cannot resolve the name: std ToSocketAddrs must
-        // fail — a local dial would die instantly, which is precisely what
-        // "resolution happens remotely only" means.
-        if let Ok(addrs) = (INVALID_HOST, INVALID_PORT).to_socket_addrs() {
+        // (c) the local world cannot resolve the name: tokio-style async
+        // resolution (lookup_host) must fail — a local dial would die instantly,
+        // which is precisely what "resolution happens remotely only" means.
+        // Resolution runs on the runtime's blocking pool, so the current-thread
+        // worker is never stalled by a slow getaddrinfo (IN-02), and the 5 s cap
+        // turns a degraded-resolver hang into the same "unresolvable" pass.
+        if let Ok(Ok(addrs)) = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::net::lookup_host((INVALID_HOST, INVALID_PORT)),
+        )
+        .await
+        {
             let resolved: Vec<SocketAddr> = addrs.collect();
             panic!(
                 "remote_only_resolution: the local world resolved {INVALID_HOST} to {resolved:?} — a local dial would succeed, so remote-only resolution is unproven"
