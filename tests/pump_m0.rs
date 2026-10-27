@@ -14,7 +14,9 @@ use socket2::SockRef;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use pullpipe::pump::{CloseReason, HELLO_VERSION, configure_tcp, pump, read_hello, write_hello};
+use pullpipe::pump::{
+    CloseReason, HELLO_VERSION, MAX_TARGET_LEN, configure_tcp, pump, read_hello, write_hello,
+};
 
 mod pump_m0 {
     use super::*;
@@ -223,6 +225,26 @@ mod pump_m0 {
                 Some("db.internal:5432"),
                 "connector must stay usable after ({case})"
             );
+        }
+
+        // WR-01: an over-long target is an Err(InvalidInput) from the WRITE side,
+        // never a panic — the release-only gap (debug_assert! vanished) is closed
+        // by the real gate matching the read-side MAX_TARGET_LEN cap.
+        {
+            let (mut writer, _reader) = hello_pair().await;
+            let long_target = "a".repeat(MAX_TARGET_LEN + 1);
+            let err = write_hello(&mut writer, &long_target)
+                .await
+                .expect_err("an over-long target must be rejected, never written");
+            assert_eq!(
+                err.kind(),
+                ErrorKind::InvalidInput,
+                "over-long target must error with InvalidInput in every profile"
+            );
+            // Exactly MAX_TARGET_LEN still round-trips (the cap is inclusive).
+            write_hello(&mut writer, &"b".repeat(MAX_TARGET_LEN))
+                .await
+                .expect("a MAX_TARGET_LEN target must write");
         }
     }
 

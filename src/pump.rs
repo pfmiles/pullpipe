@@ -79,9 +79,24 @@ pub async fn pump(mut client: TcpStream, mut target: TcpStream) -> PumpReport {
 
 /// Write the versioned hello frame: version byte + u16-BE length + target payload,
 /// from a fixed stack buffer sized 3 + MAX_TARGET_LEN (Example 2 verbatim).
+/// Over-long targets are rejected with InvalidInput BEFORE the buffer is touched,
+/// matching the read-side 512 cap (T-2-02).
 pub async fn write_hello(s: &mut TcpStream, target: &str) -> io::Result<()> {
     let bytes = target.as_bytes();
-    debug_assert!(bytes.len() <= MAX_TARGET_LEN);
+    // Real length gate (WR-01): the old debug_assert! vanished in release, so a
+    // >512-byte CLI/TOML target (accepted without any length hint at parse time)
+    // escaped it — the slice below indexed past the buffer and, under
+    // `panic = "abort"`, killed the whole local process. The u16 cast and slice
+    // bounds are now provably safe: len <= MAX_TARGET_LEN = 512.
+    if bytes.len() > MAX_TARGET_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "target length {} exceeds MAX_TARGET_LEN ({MAX_TARGET_LEN})",
+                bytes.len()
+            ),
+        ));
+    }
     let mut buf = [0u8; 3 + MAX_TARGET_LEN];
     buf[0] = HELLO_VERSION;
     buf[1..3].copy_from_slice(&(bytes.len() as u16).to_be_bytes());
