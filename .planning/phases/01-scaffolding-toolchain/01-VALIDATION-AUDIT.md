@@ -110,6 +110,7 @@ weakened, renamed, or skipped.
 | Date | Gaps found | Resolved | Escalated | Verdict |
 |------|-----------|----------|-----------|---------|
 | 2026-10-22 | 0 | 0 | 0 | NYQUIST-COMPLIANT — all requirement IDs (OPS-01, SEC-01, SEC-02, OPS-03) have automated verification |
+| 2026-11-30 | 0 | 0 | 2 (Phase-2-owned) | NYQUIST-COMPLIANT — Phase-01 coverage re-verified green against the post-Phase-2 tree; two Phase-2-owned deterministic reds (cli_surface::dial_timeout_parse, pump_m0::t2_fin_vs_rst) escalated for the Phase-2 validation run |
 
 ## Validation Sign-Off
 
@@ -121,3 +122,61 @@ weakened, renamed, or skipped.
 - [x] `nyquist_compliant: true` (recorded here; 01-VALIDATION.md frontmatter left untouched per the locked-artifact constraint)
 
 **Approval:** nyquist-validator (retroactive audit, zero gaps)
+
+---
+
+## Re-verification Audit (stale re-run) — 2026-11-30
+
+> Re-executed the `verify:post` nyquist hook (`skill:validate-phase`, `capId: nyquist`,
+> `onError: halt`) for Phase 01 as a stale-verification run. Trigger: Phase 2 modified
+> the phase's covered source files (Cargo.toml, Cargo.lock, README.md, src/cli.rs,
+> src/lib.rs, src/local.rs, src/pump.rs, src/remote.rs, tests/cli_surface.rs), so the
+> original validation was re-audited against the CURRENT tree. Input state A;
+> auditor role gsd-nyquist-auditor (compact) executed inline (DSH delegation depth
+> cap — no sub-spawn; role file loaded verbatim per the DSH runtime note).
+
+### Environment change (supersedes the original limitation note)
+
+The October dev-machine blocker is **gone today**: the linker works again and the
+spawn-based suites execute locally. `cargo test --lib` 6/6 green; `--test cli_surface`
+runs (4/5 green, see findings); `--test security_policy` 5/5 green across five
+separate runs (one uncharacterized transient batch event, see watch-item). The
+historical "env-SIGKILL local-red/CI-green" note above is superseded on this machine;
+CI remains the 3-OS authority per the recorded contract.
+
+### Phase-1 requirement re-check — all green at HEAD (nyquist_compliant: TRUE)
+
+| Requirement | Tests re-run today at HEAD | Result |
+|-------------|---------------------------|--------|
+| OPS-01 | `cli_surface::help_per_role`, `cli_surface::usage_errors` (spawn); lib `config::{n_mappings_flag_and_toml, precedence_flags_replace_toml, strict_toml_rejects_unknown_field}` | ✅ 2/2 spawn (first local green for these since the Oct limitation) + 3/3 lib |
+| SEC-01 | `security_policy::{refuses_non_loopback, warns_then_binds_non_loopback, rejects_non_loopback_toml}`; lib `policy::{loopback_range_ok, validate_is_io_free}` | ✅ 3/3 spawn + 2/2 lib |
+| SEC-02 | `security_policy::{rejects_privileged_port, rejects_privileged_port_toml}`; lib `policy::port_zero_rejected` | ✅ 2/2 spawn + 1/1 lib |
+| OPS-03 | `profile::{release_flags, panic_caught_in_dev_profile}`; `spike` example 6/6; ci.yml matrix + musl-static `file|grep` gate; Cargo.toml `[profile.release]` flags; rust-toolchain.toml 1.85; README build-matrix greps | ✅ 2/2 + 6/6; all static evidence intact (Phase 2's README change only appends the Direct-mode section) |
+
+Gate re-runs today: `cargo fmt --all -- --check` rc 0 · `cargo check --all-targets`
+rc 0 · `cargo clippy --all-targets -- -D warnings` rc 0. **All 21 Phase-1 tests exist
+at the same names** (no rename/skip/weaken — standdown honored) and pass. Phase-1
+gap count: **0**. Wave-0 file set verified present on disk. D-11 example consts in
+tests/cli_surface.rs remain byte-identical to src/cli.rs after_help surfaces.
+
+### Findings surfaced by this re-verification (Phase-2-owned reds, escalated — Phase-1 status unaffected)
+
+1. **BLOCKER — Phase-2 D-03 contract gap, deterministic:** `cli_surface::dial_timeout_parse`
+   leg (b) `--dial-timeout -1`. Plan 02-02 locks "exit 2 with stderr naming
+   `--dial-timeout` (clap 4.6.7 u64 value_parser)". Actual: clap's argument scanner
+   rejects the hyphen-led token before the value parser ever runs — exit 2 met,
+   but stderr is `unexpected argument '-1' found` (names `-1`, not the flag).
+   Deterministic and platform-independent → red in CI as well. Suggested remedy
+   (implementation-side, Phase-2 executor's remit): `allow_hyphen_values = true`
+   on `RemoteArgs.dial_timeout` so the u64 parser rejects with the flag named.
+   The test must NOT be weakened.
+2. **BLOCKER — Phase-2 pump behavior, deterministic on this host:** `pump_m0::t2_fin_vs_rst`
+   — "a forced RST must read as an error, not Ok: 0" — red in 5/5 runs (macOS);
+   possibly platform-differential loopback RST-vs-EOF semantics. Phase-2-owned.
+3. **WATCH — environmental flake:** `security_policy` produced one uncharacterized
+   full-red batch event (0 passed / 5 failed, 0.18 s) inside a multi-suite batch
+   run; five subsequent standalone runs were 5/5 green. No assertion weakness
+   observed; recorded for CI attention.
+
+Phase 1's own coverage is untouched by all three: every Phase-1-owned test was
+re-run green at HEAD. Phase 2's nyquist re-run should consume findings 1–2.
