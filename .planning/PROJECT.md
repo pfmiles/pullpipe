@@ -65,6 +65,7 @@ pullpipe 是一个独立极简的透明 TCP 端口转发器(单用户 CLI 工具
 | Phases:M0–M3 直映 4 phases + Phase 0 脚手架 | 与蓝图 MVP 划分一致,依赖链清晰 | — Pending |
 | 单 milestone v0.1.0 覆盖全部 phases | 一次性的小工具开发,全部完成后归档 | — Pending |
 | 蓝图文档保留在仓库外 | 内部设计与开发文档,不进入开源仓库;决策要点蒸馏进 PROJECT.md | ✓ Good |
+| Phase-1 验证刷新(2026-11-30) | Phase-2 改动污染 Phase-1 covered 文件致 VERIFICATION 过期;重跑 execute-phase 在验证门禁恢复:nyquist/security/code-review 三审计重跑 + verifier 重新指纹 | ✓ 13/13 passed;dev-host SIGKILL override 退休(测试现可本地运行,套件从未弱化);`--dial-timeout -1` 连字符解析问题 defer 到 Phase 2 |
 
 ## Evolution
 
@@ -84,4 +85,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-10-23 after Phase 1*
+*Last updated: 2026-11-30 after Phase 1 re-verification*

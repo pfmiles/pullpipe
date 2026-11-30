@@ -22,11 +22,11 @@ milestone_name: milestone
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-10-23)
+See: .planning/PROJECT.md (updated 2026-11-30)
 
 **Core value:** T1–T6 透明性清单是"能转发起就行"与本工具之差的全部所在——TCP 语义完整保真(half-close 逐向传播、FIN/RST 区分、TCP_NODELAY、流级流控、远端解析、断线重连)
 
-**Current focus:** Phase 01 — Scaffolding & Toolchain
+**Current focus:** Phase 02 — Direct Mode (M0)
 
 ## Current Position
 
@@ -35,7 +35,7 @@ Plan: 3
 Status: Phase complete — ready for verification
 Last activity: 2026-11-30 — Phase 01 complete, transitioned to Phase 02
 
-Progress: [██░░░░░░░░] 20%
+Progress: [██░░░░░░░░] 20% · [░░░░░░░░░░░░░░░░░░░░] 7/7 plans
 
 ## Performance Metrics
 
@@ -77,6 +77,8 @@ Decisions are logged in PROJECT.md Key Decisions table.
 Recent decisions affecting current work:
 
 - [Phase 1]: 完成收口(2026-10-23)— verification passed 13/13;唯一人类项(3-OS Actions 全绿)由用户确认闭环;verifier 重新指纹 31 个 covered 文件(含 CI 修复 delta)。
+- [Phase 1]: 验证刷新(2026-11-30,stale-resume)— Phase 2 改动污染 covered 文件 → verifier 重跑:13/13 passed,overrides 0(dev-host SIGKILL override 退休、测试可本地跑),指纹升级 v4:sha256:d8d3ffe1…,covered 33 文件(+src/pump.rs);`--dial-timeout -1` 连字符解析问题 defer Phase 2,`pump_m0::t2_fin_vs_rst` 本地红 defer Phase 2 验证;VALIDATION.md 前言行 transposed validated(审计权威)。
+- [Phase 1]: 复审(2026-11-30)新增 5 项发现:WR-04 就绪池 15s hello 弃置后自毒(连续 2s 重拨全复位+首客户端复位)、WR-05 重拨 DNS 无界破坏 D-05 节奏;IN-06 数字简写主机仍解析回环、IN-07 日志双重上报混淆源点、IN-08 pump 0→0 字节日志丢弃计数——全部 advisory,Phase 2 收口时处置。
 - [Phase 1]: D4 pinned to yamux 0.14.1(spike: half-close→FIN、reset→RST 可区分,显式 Configuration);Noise 常量 Noise_XXpsk0_25519_ChaChaPoly_BLAKE2s(首连)+ Noise_KK_25519_ChaChaPoly_BLAKE2s(重连);u16-BE 帧长上限 65535;spike 依赖保持 dev-only(D-08)。
 - [Phase 1]: spawn 型套件本地红系宿主机安全监管 SIGKILL(rc 9)——用户批准 local-red/CI-green(option 2),3-OS Actions CI(01-03)为权威运行,套件从未弱化/改名/跳过;2026-10-23 四腿全绿证实。
 - [Phase 1]: 01-03 工具链修复(用户授权):brew cargo-zigbuild 漂移 → crates.io cargo-zigbuild@0.23.4 --locked;brew zig 0.17.0 经 brew install llvm@22 修复;配对验证 zig 0.17.0 + cargo-zigbuild 0.23.4。
@@ -104,7 +106,7 @@ None yet.
 
 [Issues that affect future work]
 
-- ⚠️ [Phase 1] 代码审查(delta-scope 复审)8 项发现全部 open:3 warning(dtolnay/rust-toolchain@stable 与本仓 1.85 pin 的编译器漂移;actions 可变 ref 未钉 commit SHA;冗余 rustup target add)+ 3 info + 2 项旧发现 carry——advisory 不阻塞,Phase 2 前可随时 `/gsd-code-review 1 --fix` 清理。
+- ⚠️ [Phase 1] 代码审查 13 项发现 open(0 critical):历史 8 项(3 warning:dtolnay/rust-toolchain@stable 编译器漂移、actions 可变 ref 未钉 SHA、冗余 rustup target add + 3 info + 2 carry)+ 2026-11-30 复审新增 5 项(2 warning:WR-04 就绪池自毒、WR-05 DNS 无界影响重拨节奏;3 info:IN-06 数字主机解析、IN-07 日志重复、IN-08 pump 计数丢弃)——advisory 不阻塞,可 `/gsd-code-review 1 --fix`。
 - Phase 2 三平台注意项(reachability/fixture 可移植性)见 ROADMAP.md 「Three-OS Topology Watch Items」,discuss 时对表。
 
 ## Deferred Items
@@ -117,6 +119,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-10-26T08:47:55.831Z
-Stopped at: Phase 01 complete, ready to verify Phase 02
+Last session: 2026-11-30T10:31:52Z
+Stopped at: Phase 01 re-verified complete (13/13) — Phase 02 summary complete, verification stale pending
 Resume file: None
