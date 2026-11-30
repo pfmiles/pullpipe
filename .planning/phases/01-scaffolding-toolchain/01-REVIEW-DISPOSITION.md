@@ -3,6 +3,26 @@ phase: 01
 review: 01-REVIEW.md
 titles: json
 findings:
+  - id: WR-04
+    severity: warning
+    disposition: open
+    title: "Stale pooled ready connection is never evicted — once the remote abandons its hello wait the pool stays poisoned, resetting every new dial and the first post-idle client"
+  - id: WR-05
+    severity: warning
+    disposition: open
+    title: "Unbounded DNS resolution inside the re-dial attempt breaks the D-05 2 s rhythm and leaves a paired client hanging with no reset"
+  - id: IN-06
+    severity: info
+    disposition: open
+    title: "Numeric-shorthand hosts still pass TargetAddr::parse_str — the deferred optional clause of the phase-2 CR-01 fix"
+  - id: IN-07
+    severity: info
+    disposition: open
+    title: "Re-dial failure logging double-reports and attributes target-stage failures to the ready connect endpoint"
+  - id: IN-08
+    severity: info
+    disposition: open
+    title: "Pump error arm reports 0-byte counts — per-direction traffic before a failure is lost from the D-06 close line"
   - id: WR-01
     severity: warning
     disposition: open
@@ -35,21 +55,26 @@ findings:
     severity: info
     disposition: open
     title: "`never_loop` seams are plan-mandated Phase-2 groundwork"
-open: 8
-total: 8
-recorded: 2026-10-23T03:32:02.693Z
+open: 13
+total: 13
+recorded: 2026-11-30T10:07:42Z
 ---
 
 # Phase 01: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-01 | warning | open | - |
-| WR-02 | warning | open | - |
-| WR-03 | warning | open | - |
-| IN-01 | info | open | - |
-| IN-02 | info | open | - |
-| IN-03 | info | open | - |
+| WR-04 | warning | open | - |
+| WR-05 | warning | open | - |
+| IN-06 | info | open | - |
+| IN-07 | info | open | - |
+| IN-08 | info | open | - |
+| WR-01 | warning | open | - (not in the current review) |
+| WR-02 | warning | open | - (not in the current review) |
+| WR-03 | warning | open | - (not in the current review) |
+| IN-01 | info | open | - (not in the current review) |
+| IN-02 | info | open | - (not in the current review) |
+| IN-03 | info | open | - (not in the current review) |
 | IN-04 | info | open | - (not in the current review) |
 | IN-05 | info | open | - (not in the current review) |
 
