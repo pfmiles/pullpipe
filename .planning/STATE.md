@@ -2,19 +2,18 @@
 gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 02
-current_phase_name: Direct Mode (M0)
-status: verifying
-stopped_at: Phase 01 complete, ready to verify Phase 02
-last_updated: "2026-11-30T10:31:52.753Z"
+current_phase_name: Direct Mode (M0
+status: Verification complete — human_needed (14/15, 1 behavior-unverified → 3-OS CI)
+stopped_at: Phase 02 re-verification complete — human_needed 14/15 (verifier re-run, gates re-run, D-03 leg (b) fixed) — awaiting /gsd-verify-work 02
+last_updated: "2026-11-30T15:24:33.785Z"
 last_activity: 2026-11-30
-last_activity_desc: Phase 01 complete, transitioned to Phase 02
-state_head: a1d5f7b068dd7ae79c4588934a3802e898024561
+state_head: 969eccb8ef8fe8bfcbf8830a77c9d265973d04d7
 progress:
   total_phases: 5
   completed_phases: 1
   total_plans: 7
   completed_plans: 7
-  percent: 20
+last_activity_desc: Phase 02 re-verification complete — human_needed (14/15)
 milestone_name: milestone
 ---
 
@@ -30,10 +29,10 @@ See: .planning/PROJECT.md (updated 2026-11-30)
 
 ## Current Position
 
-Phase: 02 — Direct Mode (M0)
-Plan: 3
-Status: Phase complete — ready for verification
-Last activity: 2026-11-30 — Phase 01 complete, transitioned to Phase 02
+Phase: 02 (Direct Mode (M0)) — RE-VERIFIED (stale-resume complete)
+Plan: 3 of 3 (no wave work — resumed at phase gates per #4682)
+Status: Verification complete — human_needed (14/15, 1 behavior-unverified → 3-OS CI)
+Last activity: 2026-11-30
 
 Progress: [██░░░░░░░░] 20% · [░░░░░░░░░░░░░░░░░░░░] 7/7 plans
 
@@ -95,6 +94,9 @@ Recent decisions affecting current work:
 - [Phase 02]: 02-03: post-failure/post-flow readiness polled via the L2 accept counter (wait_for_ready_count, 10 s deadline panics naming the fixture) — the capacity-1 ready pool exposes no state outside serve, and a connect before a satisfied poll would be reset even on a correct implementation.
 - [Phase 02]: 02-03: README Direct mode (M0) section is heading + one paragraph carrying exactly the two locked classification-boundary sentences verbatim (plan's fenced-console style read as document-style match).
 - [Phase 02]: 02-03: five runtime proofs (dial_fail/bounded_wait/redial/remote_only/dial_timeout) are unrun-verify on the dev host (Xcode-license link block, WINDOWS entries 6-7); attempted, never claimed passed, never weakened — 3-OS CI authoritative per the locked local-red/CI-green contract.
+- [Phase 02]: 验证刷新(2026-11-30,stale-resume)— verifier 重跑 post-修复树:14/15 verified,behavior_unverified 1(t2_fin_vs_rst macOS 平台差异,按用户决定留给 3-OS CI,夹具未动、无 cfg 分支),overrides 0;dev-host 链接阻塞消失(8/9 原 PRESENT_BEHAVIOR_UNVERIFIED 升 VERIFIED);CR-01 确认为树内已修(5dfad7b 于 UAT 笔记 5 分钟后落地,parse_str 空主机拒绝 + 锁定测试绿);指纹 v4:sha256:85d1c691…(17 covered)。
+- [Phase 02]: D-03 腿 (b) 修复(2026-11-30,用户批准):RemoteArgs.dial_timeout 加 allow_hyphen_values(true)(969eccb)— `--dial-timeout -1` 现 exit 2 并点名 flag,履行 D-03 锁定契约;cli_surface 5/5 绿。
+- [Phase 02]: 门禁重跑(2026-11-30):security 10/10 closed(threats_open 0,T-2-01 文本已对齐真实链);nyquist partial(2 escalate → D-03 已修,t2 留 CI);ui N/A;code-review 5 项新 advisory 发现(WR-06 就绪池 15s 陈旧连接自毒、WR-07 resolver 无界 await、IN-03 失败双重上报、IN-04 pump 0→0 日志、IN-05 数字简写主机)open 待处置(disposition 5 open / 13)。
 
 ### Pending Todos
 
@@ -108,6 +110,7 @@ None yet.
 
 - ⚠️ [Phase 1] 代码审查 13 项发现 open(0 critical):历史 8 项(3 warning:dtolnay/rust-toolchain@stable 编译器漂移、actions 可变 ref 未钉 SHA、冗余 rustup target add + 3 info + 2 carry)+ 2026-11-30 复审新增 5 项(2 warning:WR-04 就绪池自毒、WR-05 DNS 无界影响重拨节奏;3 info:IN-06 数字主机解析、IN-07 日志重复、IN-08 pump 计数丢弃)——advisory 不阻塞,可 `/gsd-code-review 1 --fix`。
 - Phase 2 三平台注意项(reachability/fixture 可移植性)见 ROADMAP.md 「Three-OS Topology Watch Items」,discuss 时对表。
+- ⚠️ [Phase 2] 验证 human_needed(14/15,2026-11-30 重跑):(1) t2_fin_vs_rst macOS 平台差异红 → 3-OS CI 权威,等 push;(2) 3-OS CI 从未在 phase-2 树跑过(origin/HEAD 91a7aee,push 是用户自己的动作);(3) 3 条 judgment-tier 禁令待签核;(4) 5 项新 advisory 复审发现 open(WR-06/07, IN-03..05,0 critical)待处置;CR-01 已在树内修复(可选复核项)。
 
 ## Deferred Items
 
@@ -119,6 +122,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-30T10:31:52Z
-Stopped at: Phase 01 re-verified complete (13/13) — Phase 02 summary complete, verification stale pending
+Last session: 2026-11-30T15:22:00Z
+Stopped at: Phase 02 re-verification complete — human_needed 14/15 (verifier re-run, gates re-run, D-03 leg (b) fixed) — awaiting /gsd-verify-work 02
 Resume file: None
