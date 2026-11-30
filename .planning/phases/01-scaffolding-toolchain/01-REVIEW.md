@@ -1,156 +1,210 @@
 ---
 phase: 01-scaffolding-toolchain
-reviewed: 2026-10-23T03:27:32Z
+reviewed: 2026-11-30T10:07:42Z
 depth: standard
-files_reviewed: 2
+files_reviewed: 12
 files_reviewed_list:
-  - .gitattributes
-  - .github/workflows/ci.yml
+  - Cargo.toml
+  - README.md
+  - src/cli.rs
+  - src/lib.rs
+  - src/local.rs
+  - src/pump.rs
+  - src/relay.rs
+  - src/remote.rs
+  - tests/cli_surface.rs
+  - tests/direct_m0.rs
+  - tests/pump_m0.rs
 findings:
   critical: 0
-  warning: 3
+  warning: 2
   info: 3
-  total: 6
+  total: 5
+  necessity: 0
 status: issues_found
 ---
 
+# Phase 01: Code Review Report
+
+**Reviewed:** 2026-11-30T10:07:42Z
+**Depth:** standard
+**Files Reviewed:** 12
+**Status:** issues_found
+
 ## Summary
 
-Incremental adversarial re-review of the two files changed since `0fdd2ce`
-(`.gitattributes`, `.github/workflows/ci.yml`), cross-checked against workspace
-context: `Cargo.toml`, `rustfmt.toml` (`newline_style = "Unix"`), the root
-`rust-toolchain.toml` (`channel = "1.85"`), and the git index eol state.
+Stale-verification re-review of the phase-1 files against the CURRENT tree. Scope came
+from the one evaluation-scope resolver (`check evaluation-scope --phase 01 --since
+ac9f316`) — `degraded` / `phase-range` / `no-task-commit-rows`, so the resolver widened
+to the phase-directory range with `rangeBase = ac9f316` (the last phase-1 review commit).
+File scope: `Cargo.lock`, `Cargo.toml`, `README.md`, `src/cli.rs`, `src/lib.rs`,
+`src/local.rs`, `src/pump.rs`, `src/relay.rs`, `src/remote.rs`,
+`tests/cli_surface.rs`, `tests/direct_m0.rs`, `tests/pump_m0.rs`. `Cargo.lock` was
+excluded as a generated lockfile (12 reviewed). Every change in this window was made by
+Phase 2 work touching phase-1-covered files; the resolver reports no
+out-of-union/unreachable paths. Necessity assessed against
+`gsd-core/references/necessity-review.md` (readable): no necessity findings.
 
-Both delta changes are genuine fixes, verified sound:
+The prior wave's defect cluster is confirmed fixed in the current tree: the empty-host
+hole (phase-2 CR-01, fixed in `5dfad7b`) now rejects empty/whitespace-padded hosts at
+`src/cli.rs:38-42` on every parse path; `write_hello` carries a real release-safe length
+gate (`src/pump.rs:107-115`); feeder handoffs use `try_reserve` (no accept ever parks the
+loop); the ready connect + hello read are bounded by `READY_OP_TIMEOUT`; the pump error
+arm classifies `ConnectionReset`/`ConnectionAborted`/`BrokenPipe` as `ResetByPeer`.
 
-- **`.gitattributes` `* text=auto eol=lf`** — correctly forces LF on checkout on all
-  three OS runners. This resolves the implied `windows-latest` failure mode: Git on
-  GitHub's Windows runners restores text files as CRLF by default, and with
-  `rustfmt.toml newline_style = "Unix"`, `cargo fmt --all -- --check` (ci.yml:16)
-  would then flag every file. `git ls-files --eol` confirms the index holds no CRLF
-  blobs and the tracked tree contains no binary assets, so `text=auto`'s content
-  sniffing cannot normalize/corrupt anything today.
-- **Static-link gate wording** — rustc now emits static-PIE binaries for musl targets,
-  which `file` on ubuntu-latest reports as "static-pie linked"; the old
-  `grep 'statically linked'` would have gone red without a code change. The widened
-  alternation covers both old and new `file` wording. Verified the gate still FAILS
-  when staticness is absent: `file` names dynamic executables
-  "dynamically linked, interpreter …", which matches neither alternative
-  ("dynamically" is not "statically"). No false-pass.
+Two new robustness gaps remain, both in the ready-pool re-dial interaction: (1) a parked
+ready connection is never evicted once its remote half abandons the hello wait, so the
+capacity-1 pool poisons itself and resets every subsequent dial until a client absorbs
+the dead socket; (2) the resolver await between hello validation and target dial is the
+one unbounded await left in the attempt loop — a hung resolver freezes the D-05 rhythm
+and leaves the client hanging with no reset and no log line. These are Warnings, not
+Blockers: they degrade the published D-02/D-05 behavior but cause no data loss.
 
-Checklist results: shell quoting is safe (all run steps are static strings, no
-untrusted interpolation); the matrix + `fail-fast: false` job structure is correct;
-events are `push`/`pull_request` only — no `pull_request_target`, no secrets, no
-publish or cache-write surfaces; the `eol=lf`/rustfmt interplay is correct on all
-three runners. Remaining findings are robustness/maintainability grade (3 Warnings)
-plus 3 informational notes. No BLOCKER.
+Findings recorded by the earlier full-scope and delta reports remain recorded in
+`01-REVIEW-DISPOSITION.md` and are carried there, not duplicated or renumbered here —
+so this report numbers from WR-04 / IN-06 upward. Status of the carried rows against the
+current tree: WR-01..WR-03 and IN-01..IN-03 (`.github/workflows/ci.yml` /
+`.gitattributes`) still stand — those files are unchanged in this window. IN-04 (empty
+host accepted by `TargetAddr::parse_str`) was addressed by Phase 2 commit `5dfad7b`;
+IN-05 (`never_loop` seams) was superseded by the Phase 2 local/remote loops (only
+`src/relay.rs` retains its documented Phase-3 groundwork seam).
 
-Findings recorded by the earlier full-scope report (e.g. the missing `--all-features`
-on the clippy step) remain recorded in `01-REVIEW-DISPOSITION.md` and are not
-duplicated here.
+`cargo fmt`/`cargo clippy -D warnings`/`cargo test --all-targets` remain the ship gates
+per the README and the untouched ci.yml.
 
 ## Warnings
 
-### WR-01: CI installs latest-stable while the repo pins 1.85 — CI and local builds validate different compilers
+### WR-04: Stale pooled ready connection is never evicted — once the remote abandons its hello wait the pool stays poisoned, resetting every new dial and the first post-idle client
 
-**File:** `.github/workflows/ci.yml:12` (with 16–17; repo context `rust-toolchain.toml:2`, `Cargo.toml:5`)
-**Issue:** The musl job and the check matrix install the newest stable Rust via
-`dtolnay/rust-toolchain@stable`, while the repository itself pins
-`channel = "1.85"` in `rust-toolchain.toml` (and `rust-version = "1.85"` in
-`Cargo.toml`). The dtolnay action installs the requested toolchain, makes it the
-active one, and exports `RUSTUP_TOOLCHAIN` for subsequent steps; rustup resolves that
-environment variable with higher precedence than the repo's `rust-toolchain.toml`
-directory override — so CI does not run the pinned 1.85 toolchain, it runs whatever
-`stable` is on the runner that day. Consequences: (a) CI and local builds validate
-different compilers, so green CI is not evidence that the pinned 1.85 toolchain builds
-clean; (b) `cargo clippy --all-targets -- -D warnings` (line 17) and
-`cargo fmt --all -- --check` (line 16) are gates on a moving target — each new stable
-release can add lints or formatting differences and flip CI red with zero code
-changes, and past commits' CI results become non-reproducible. This very delta already
-demonstrated that drift class: newer rustc's static-PIE musl output broke the old
-`file` gate without any code change. (The earlier full-scope report recorded the
-`@stable` shape as plan-locked; the divergence from the repo's own
-`rust-toolchain.toml` pin remains a live robustness risk either way.)
-**Fix suggestion:** Make CI and local development use one toolchain, whichever side
-gives: either pin CI to the repo channel, e.g. keep the action but add
-`with: toolchain: "1.85"` (single source of truth = `rust-toolchain.toml`, MSRV 1.85),
-or drop the repo-level pin and deliberately adopt latest-stable everywhere. Record the
-decision in one place.
+**File:** `src/local.rs:110-121` (serve pairing), `src/local.rs:66-72` (feeder ready arm); interacting with `src/remote.rs:42-49` (`READY_OP_TIMEOUT`), `src/remote.rs:96-110`
 
-### WR-02: Actions referenced by mutable refs, not commit SHAs
+**Issue:** A ready connection sits in the capacity-1 pool unpaired until a client
+arrives. On the remote side, `read_hello` waits for the local to write the hello — which
+only happens at pairing — so with no client the remote times out at
+`READY_OP_TIMEOUT` (15 s) and `reset(&ready)` RST-kills its half. The local-side end of
+that socket stays parked in the `mpsc` channel forever: nothing rereads, pings, age-checks
+or evicts it. The remote then re-dials every `REDIAL_INTERVAL` (2 s); each new accept
+hits `try_reserve` failure and is reset with
+`INFO "ready pool full; reset extra dial from {peer}"` — an unbounded 2 s-pace INFO flood
+while idle (one line per 2 s, forever). When a client finally arrives, `serve` pairs it
+with the dead socket: `write_hello` fails against the RST-killed peer (or the pump's
+first read does), the client observes a spurious `ConnectionReset`, and only the NEXT
+redial refills the pool. Net effect: after any idle burst longer than ~15 s, readiness
+is factually lost until one client pays a spurious reset, and the log fills with
+misleading "pool full" lines even though the pool holds a corpse. This falsifies the
+D-05/D-02 intent that the fixed 2 s rhythm keeps readiness restored automatically —
+the pool is full by design, yet unusable.
 
-**File:** `.github/workflows/ci.yml:11,12,15`
-**Issue:** All three actions are pinned to mutable refs: `actions/checkout@v4` and
-`Swatinem/rust-cache@v2` are tags upstream may move (or a compromised account may
-replace), and `dtolnay/rust-toolchain@stable` is a branch updated on every stable Rust
-release — doubly mutable (the action code and its default toolchain both change). A
-supply-chain compromise or an accidentally broken upstream release would execute code
-in this repo's CI context. Mitigating factors here: the workflow exposes no secrets,
-no publish surface, and no untrusted input reaches any run step, so the blast radius
-is limited to CI misbehavior — hence WARNING, not BLOCKER.
-**Fix suggestion:** Pin each action to its immutable commit SHA with a version
-comment (e.g. `actions/checkout@<full-sha> # v4.x.y`), and rotate the SHAs
-deliberately (dependabot or a scheduled bump). Additionally, pin the toolchain
-channel as described in WR-01.
+**Fix:** Bound the liveness of the parked socket. Minimal changes, any one of:
+(a) timestamp the pooled socket at `permit.send` (e.g. send
+`(TcpStream, Instant)`), and in `serve` before `configure_tcp`/`write_hello` reject
+sockets older than `READY_OP_TIMEOUT` with `reset` + one INFO line (every stuck socket
+is dead by construction after its remote timed out, so the check is sound); or
+(b) have `feeder` replace the parked dead socket instead of refusing — but liveness
+cannot be probed without reading, so the timestamp form of (a) is the reliable one.
+Also rate-limit the `"ready pool full"` INFO line (e.g. log at `debug!` after the first,
+or log at most one per second) so a failed peer can never flood the log again.
 
-### WR-03: Redundant `rustup target add` duplicates the action's `targets` input
+### WR-05: Unbounded DNS resolution inside the re-dial attempt breaks the D-05 2 s rhythm and leaves a paired client hanging with no reset
 
-**File:** `.github/workflows/ci.yml:26` (interacting with line 25)
-**Issue:** The dtolnay action's `with: targets: x86_64-unknown-linux-musl` (line 25)
-already installs that target on the toolchain it just installed. Line 26 repeats the
-install as a bare `rustup target add`, which resolves against the *active* toolchain
-— on today's configuration an idempotent no-op that burns run time and misleads
-maintainers into thinking the target is only installed there. It is also a latent
-hazard: if toolchain activation ever changes (e.g. someone aligns CI with
-WR-01), this step silently applies to a different toolchain than the one `cargo build`
-will use.
-**Fix suggestion:** Delete line 26; keep `targets: x86_64-unknown-linux-musl` on the
-action step as the single install point.
+**File:** `src/remote.rs:123-130` (`resolver.resolve(...).await`); the invariant it
+breaks is stated at `src/remote.rs:42-48`
+
+**Issue:** WR-02's fix bounded only the two ready-leg awaits (ready `connect` and
+`read_hello`) with `READY_OP_TIMEOUT`. The next await in the same attempt — the target
+resolution `GetAddrInfo::resolve` → `tokio::net::lookup_host` — has NO timeout wrapper.
+`lookup_host` runs on the blocking pool, so the worker thread is fine, but the re-dial
+LOOP awaits the outcome with no bound: against a hung or blackholed resolver (misconfigured
+DNS, captive network), the attempt neither succeeds nor errors, so the loop stops dialing
+altogether and emits no log line. Meanwhile the local side has already paired the client
+with this attempt's ready socket and written the hello; the client's connection sits
+silent — no bytes, no reset, no D-04 INFO line — indefinitely. `--dial-timeout` bounds
+only the target `connect` (help text: "applied to remote target dials"), so the flag a
+user would naturally reach for does not cover this leg. The fix report's own claim for
+WR-02 — "the D-05 2 s rhythm survives every failure mode" — does not hold for the
+resolution failure mode.
+
+**Fix:** Wrap the resolve in a timeout and demote it to the same failure shape as the
+other legs, e.g.:
+
+```rust
+let addrs = match tokio::time::timeout(READY_OP_TIMEOUT, resolver.resolve(&target.host, target.port)).await {
+    Ok(Ok(addrs)) => addrs,
+    Ok(Err(e)) => { reset(&ready); tracing::info!("target dial for {target_str} failed: {e}"); return Err(anyhow::anyhow!("resolve {target_str} failed: {e}")); }
+    Err(_) => { reset(&ready); tracing::info!("target dial for {target_str} failed: resolve timed out"); return Err(anyhow::anyhow!("resolve {target_str} timed out")); }
+};
+```
+
+Alternatively run resolution under the user's `dial_timeout` so the flag semantics match
+the operator's expectation. Either way the loop falls back to the fixed rhythm and the
+client gets the D-04 reset chain instead of silence.
 
 ## Info
 
-### IN-01: Static-link gate verified correct — but coupled to `file` output wording
+### IN-06: Numeric-shorthand hosts still pass `TargetAddr::parse_str` — the deferred optional clause of the phase-2 CR-01 fix
 
-**File:** `.github/workflows/ci.yml:29`
-**Issue:** Checked in both directions. The gate fails correctly when staticness is
-absent (`file` reports dynamic binaries as "dynamically linked, interpreter …", which
-matches neither alternative), and with the default `bash -e -o pipefail` shell the
-pipeline also fails if `file` itself errors (e.g. binary renamed). The delta's added
-`static-pie linked` alternative covers rustc's current static-PIE musl output while
-the original `statically linked` covers older `file` versions. Residual, non-blocking
-brittleness: the assertion depends on human-readable `file` wording, which can drift
-across runner-image rolls — which is exactly the drift this delta had to absorb.
-**Fix suggestion (optional hardening):** Assert the absence of a program interpreter
-instead of the presence of wording, e.g. `readelf -l target/.../release/pullpipe |
-grep -q INTERP && { echo 'binary is dynamic'; exit 1; }` (optionally complemented by
-`ldd` reporting "not a dynamic executable"), and/or pin the job to a named Ubuntu
-image version.
+**File:** `src/cli.rs:29-51` (fallback branch); the probe evidence is recorded in
+`.planning/phases/02-direct-mode-m0/02-REVIEW.md` under CR-01
 
-### IN-02: `eol=lf` interplay verified correct on all three runners — forward caveats for future files
+**Issue:** The accepted CR-01 fix (commit `5dfad7b`) implemented the mandatory part —
+empty and whitespace-padded hosts are rejected — but left the fix's own optional clause
+undone, and it was never filed as a separate finding anywhere: hosts that are bare
+numbers still parse, and POSIX `getaddrinfo` resolves the legacy IPv4 numeric forms to
+loopback (`"0":5432` → `0.0.0.0`, `"127.1"`/`"2130706433"` → `127.0.0.1`, empirically
+verified on the dev macOS host). A target like `--target "2130706433:5432"` is accepted
+by the CLI, crosses the hello verbatim, and — like the fixed empty-host case — makes the
+REMOTE dial its own loopback. Likelihood is lower than the typo shape CR-01 closed
+(bare-number targets are rarely typed by accident), but the consequence is the same
+silent traffic misdelivery, and the behavior stays OS-divergent (macOS/Linux dial
+loopback, Windows may error).
 
-**File:** `.gitattributes:1`
-**Issue:** `* text=auto eol=lf` is the right fix and is REQUIRED for CI stability
-given `rustfmt.toml newline_style = "Unix"`: without it, checkout on `windows-latest`
-restores CRLF and `cargo fmt --all -- --check` (ci.yml:16) fails on every file.
-Verified via `git ls-files --eol`: no blob in the index carries CRLF (`i/none`
-appears only for two files that simply lack a final newline), and the tracked tree
-contains no binary assets, so nothing in the current repo is corrupted by the
-normalization. Two forward caveats: (a) any future asset Git misdetects as text
-(NUL-free first kilobytes, low CR ratio, e.g. some images/fonts) would be
-LF-normalized on checkout — add explicit `binary` attributes when assets appear;
-(b) future Windows batch scripts (`.bat`/`.cmd`) would be forced to LF, which
-cmd.exe parses defectively (label/goto edge cases) — give those an `eol=crlf`
-exception.
-**Fix suggestion:** None required now; add per-suffix attributes as the repo grows.
+**Fix:** In the fallback branch, reject hosts consisting entirely of digits (and the
+`0`/`0x...` numeric forms): `if host.chars().all(|c| c.is_ascii_digit()) { return Err(...) }`
+(numeric IP literals already arrive through the `SocketAddr` branch, so no legitimate
+hostname is lost). Add a `parse_str("127.1:5432")` / `parse_str("2130706433:5432")`
+rejection case to `tests/cli_surface.rs::target_empty_host_rejected` or the config unit
+tests to lock it.
 
-### IN-03: `musl-tools` install is anticipatory, not load-bearing (pure-Rust tree)
+### IN-07: Re-dial failure logging double-reports and attributes target-stage failures to the ready `connect` endpoint
 
-**File:** `.github/workflows/ci.yml:27`
-**Issue:** The pinned dependency tree (`Cargo.toml`/`Cargo.lock`) is 100% pure Rust,
-and rustc links musl targets self-contained (no external `musl-gcc` needed) on the
-versions this pipeline runs. The `sudo apt-get update && apt-get install -y
-musl-tools` step (~20–30 s per run) only becomes necessary if a C-backed crate
-(ring/openssl/zstd) enters the dependency graph.
-**Fix suggestion:** Either drop the step now and re-add it with the first C-backed
-dependency, or keep it and add a one-line comment stating it is forward-reservation
-for C crates — the current bare step makes it look load-bearing when it is not.
+**File:** `src/remote.rs:62` (redial log line) with `src/remote.rs:127,137,143-144,152`
+
+**Issue:** Two cosmetic diagnostics issues on the failure path. (1) Double reporting:
+the target-stage arms print `INFO "target dial for {target_str} failed: {e}"` AND return
+the same text as `anyhow` error, which `redial_loop` prints again — every dial/resolve
+failure emits two INFO lines whose wording reports the same event differently ("dial
+192.168.1.20:9000 failed: resolve db.internal:5432 failed: ..." as the second line, even
+though resolving did not involve dialing the ready endpoint). (2) Misattribution: the
+loop's fixed prefix `dial {connect} failed:` names the READY leg's address as the failed
+dial for every error kind, including pure target-resolution and target-dial failures —
+nosy log readers (and anyone grepping for the remote's own endpoint) can misread which
+hop failed. No behavior impact; the real cause is still present in the `{e}` chain.
+
+**Fix:** Pick one reporter per failure: drop the `tracing::info!` calls in
+`dial_ready_and_serve`'s failure arms and let `redial_loop`'s single line carry the full
+chain, or drop the `anyhow` wrap for target-stage errors and log directly with a prefix
+that names the target string (the D-04 line exists precisely for that). Either halves
+the log volume and removes the misattribution.
+
+### IN-08: Pump error arm reports 0-byte counts — per-direction traffic before a failure is lost from the D-06 close line
+
+**File:** `src/pump.rs:69-92`
+
+**Issue:** `tokio::io::copy_bidirectional` returns `Ok((c2t, t2c))` only on full
+double-EOF success; on `Err` it discards the partial per-direction counts, and the error
+arm substitutes `(0, 0)`. So a flow that moved 4 KiB before a peer RST logs
+"flow db.internal:5432 closed: 0 -> 0 bytes, reason ResetByPeer(ConnectionReset)" —
+the D-06 line understates actual traffic on every non-graceful close, which is exactly
+the case (D-04) where operators most want to see how much got through.
+
+**Fix:** Track the counts independently of the helper's result — either run the two
+directions as the documented `shutdown(WR)` + `copy` pair on the same task set and sum
+`AsyncReadExt::read`/`AsyncWriteExt::write` return values, or accept the 0s but have the
+D-06 line print them only for Graceful and say "bytes unknown" for error flows, so the
+line never asserts a false zero.
+
+---
+
+_Reviewed: 2026-11-30T10:07:42Z_
+_Reviewer: Claude (gsd-code-reviewer)_
+_Depth: standard_
