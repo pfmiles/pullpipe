@@ -1,10 +1,11 @@
 ---
 phase: "1"
 slug: "scaffolding-toolchain"
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: validated
+nyquist_compliant: true
+wave_0_complete: true
 created: "2026-10-21"
+transposed_from_audit: "2026-11-30"
 ---
 
 # Phase 1 — Validation Strategy

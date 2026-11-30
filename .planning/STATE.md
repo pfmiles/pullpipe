@@ -4,16 +4,17 @@ milestone: v0.1.0
 current_phase: 02
 current_phase_name: Direct Mode (M0)
 status: verifying
-stopped_at: Completed 02-03-PLAN.md
-last_updated: "2026-10-26T08:47:55.873Z"
-last_activity: 2026-10-26
-last_activity_desc: Phase 02 execution started
-state_head: 86c859488ca6ef64d4dac62e7d8c245216bd3152
+stopped_at: Phase 01 complete, ready to verify Phase 02
+last_updated: "2026-11-30T10:31:52.753Z"
+last_activity: 2026-11-30
+last_activity_desc: Phase 01 complete, transitioned to Phase 02
+state_head: a1d5f7b068dd7ae79c4588934a3802e898024561
 progress:
   total_phases: 5
   completed_phases: 1
   total_plans: 7
   completed_plans: 7
+  percent: 20
 milestone_name: milestone
 ---
 
@@ -25,14 +26,14 @@ See: .planning/PROJECT.md (updated 2026-10-23)
 
 **Core value:** T1–T6 透明性清单是"能转发起就行"与本工具之差的全部所在——TCP 语义完整保真(half-close 逐向传播、FIN/RST 区分、TCP_NODELAY、流级流控、远端解析、断线重连)
 
-**Current focus:** Phase 02 — Direct Mode (M0)
+**Current focus:** Phase 01 — Scaffolding & Toolchain
 
 ## Current Position
 
-Phase: 02 (Direct Mode (M0)) — EXECUTING
-Plan: 3 of 3
+Phase: 02 — Direct Mode (M0)
+Plan: 3
 Status: Phase complete — ready for verification
-Last activity: 2026-10-26 — Phase 02 execution started
+Last activity: 2026-11-30 — Phase 01 complete, transitioned to Phase 02
 
 Progress: [██░░░░░░░░] 20%
 
@@ -117,5 +118,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-10-26T08:47:55.831Z
-Stopped at: Completed 02-03-PLAN.md
+Stopped at: Phase 01 complete, ready to verify Phase 02
 Resume file: None
