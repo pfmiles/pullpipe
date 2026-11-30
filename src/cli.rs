@@ -120,6 +120,7 @@ pub struct RemoteArgs {
         long,
         value_name = "SECS",
         default_value_t = 10,
+        allow_hyphen_values = true,
         help = "Dial timeout in seconds applied to remote target dials; 0 = no explicit timeout (OS default)"
     )]
     pub dial_timeout: u64,
