@@ -23,14 +23,14 @@ use futures::future::poll_fn;
 use socket2::SockRef;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 use yamux::{Connection, Mode};
 
 use pullpipe::cli::TargetAddr;
 use pullpipe::hello::{
-    CONTROL_HELLO_VERSION, HelloRole, ROLE_LOCAL, read_data_hello, write_control_hello,
-    write_data_hello,
+    CONTROL_HELLO_VERSION, HelloRole, ROLE_LOCAL, read_control_hello, read_data_hello,
+    write_control_hello, write_data_hello,
 };
 use pullpipe::local::{AcceptKind, feeder, serve, session_acceptor};
 use pullpipe::pump::{CloseReason, configure_tcp, pump};
@@ -280,10 +280,21 @@ mod mux_m1 {
                     let buf = buf.clone();
                     move || CaptureWriter(buf.clone())
                 };
-                let _ = tracing_subscriber::fmt()
+                // The stray-byte leg's assertion reads this buffer: if another
+                // test installs a process-wide subscriber first, `try_init`
+                // fails and the capture stays empty FOREVER — the rejection
+                // leg would then fail with no observable log lines. That must
+                // be loud, never silent (the TEMP-DEBUG regression this
+                // guards).
+                tracing_subscriber::fmt()
                     .with_max_level(tracing::Level::INFO)
                     .with_writer(writer)
-                    .try_init();
+                    .try_init()
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "mux_m1::log_capture: another tracing subscriber already holds the process-wide slot ({e}) — remove competing init calls so the rejection legs can observe production log lines"
+                        )
+                    });
                 ret
             })
             .clone()
@@ -817,5 +828,624 @@ mod mux_m1 {
             handle.abort();
         }
         pair.abort_all();
+    }
+
+    /// Raw stream echo worker (fixture-internal, no hello): reads a chunk and
+    /// writes it straight back until a clean EOF, then half-closes its own
+    /// write side — the graceful stream-close shape the t4 fixtures end on.
+    async fn echo_stream(mut s: SessionStream) {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match s.read(&mut buf).await {
+                Ok(0) => {
+                    let _ = s.shutdown().await;
+                    break;
+                }
+                Ok(n) => {
+                    if s.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// MUX-02 / T4 / T-3-06 under test (D-06/D-07): the writer of stream A
+    /// blocks at the peer's receive-window budget while its reader never
+    /// reads — zero explicit queues, zero stall timers — while a sibling
+    /// stream on the SAME session round-trips byte-identically; resuming the
+    /// reader lets the full 2 MiB drain cleanly, proving the block was
+    /// window-bound credit exhaustion, not a broken stream. The cap-3 yamux
+    /// config (control + 2 data streams) carries the 768 KiB connection
+    /// receive window (the >= 256 KiB x 3 invariant) and the session data cap
+    /// 2.
+    #[tokio::test]
+    async fn t4_slow_consumer_bounded() {
+        let mut cfg = session::yamux_config();
+        cfg.set_max_num_streams(3);
+        cfg.set_max_connection_receive_window(Some(768 * 1024));
+        let timings = SessionConfig {
+            max_data_streams: 2,
+            ..SessionConfig::production()
+        };
+        let pair = session_pair(cfg, timings, "t4_slow_consumer_bounded").await;
+
+        // The fixture remote: stream A = the STALLED consumer (held unread
+        // until the resume signal), stream B = a live echo.
+        let (resume_tx, resume_rx) = oneshot::channel::<()>();
+        let received_a = Arc::new(AtomicUsize::new(0));
+        let remote_task = tokio::spawn({
+            let remote = pair.remote.clone();
+            let received_a = received_a.clone();
+            async move {
+                let a = remote
+                    .next_inbound_stream()
+                    .await
+                    .expect("t4 stream A arrives");
+                let b = remote
+                    .next_inbound_stream()
+                    .await
+                    .expect("t4 stream B arrives");
+                let a = remote.wrap_inbound_stream(a);
+                let b = remote.wrap_inbound_stream(b);
+                let b_task = tokio::spawn(echo_stream(b));
+                // A: stalled — never read until the resume signal fires.
+                let mut a = a;
+                let resume = resume_rx;
+                let _ = resume.await;
+                let mut buf = vec![0u8; 512 * 1024];
+                // The first 512 KiB (two chunks) resume read: new bytes flow
+                // through exactly BECAUSE the reader moved (the window-bound,
+                // not broken-stream proof).
+                a.read_exact(&mut buf[..512 * 1024])
+                    .await
+                    .expect("t4 resume read must deliver 512 KiB");
+                received_a.fetch_add(512 * 1024, Ordering::SeqCst);
+                // Drain the rest — D-07: a stall is not a fault, no abort may
+                // fire, the stream finishes cleanly.
+                loop {
+                    match a.read(&mut buf).await {
+                        Ok(0) => {
+                            let _ = a.shutdown().await;
+                            break;
+                        }
+                        Ok(n) => {
+                            received_a.fetch_add(n, Ordering::SeqCst);
+                        }
+                        Err(e) => panic!(
+                            "t4_slow_consumer_bounded: stream A must drain cleanly after the resume (D-07: no artificial aborts), got {e:?}"
+                        ),
+                    }
+                }
+                b_task.await.ok();
+            }
+        });
+
+        // Leg A client: 2 MiB — far beyond any possible advertised window
+        // budget (the 768 KiB connection cap + 256 KiB base credit), so the
+        // write MUST block while the consumer is stalled.
+        let mut a = pair.local.open_stream().await.expect("t4 stream A opens");
+        let mut writer = tokio::spawn(async move {
+            let blob = vec![0xA5u8; 2 * 1024 * 1024];
+            a.write_all(&blob)
+                .await
+                .expect("t4 stream A write completes after the resume");
+            a.shutdown().await.expect("t4 stream A shutdown");
+            let mut one = [0u8; 1];
+            match a.read(&mut one).await {
+                Ok(0) => {}
+                Ok(n) => panic!("t4_slow_consumer_bounded: unexpected {n} bytes at A EOF"),
+                Err(e) => panic!(
+                    "t4_slow_consumer_bounded: stream A must close Graceful after the full transfer, got {e:?}"
+                ),
+            }
+        });
+        let blocked = tokio::time::timeout(Duration::from_secs(3), &mut writer).await;
+        assert!(
+            blocked.is_err(),
+            "t4_slow_consumer_bounded: the stalled writer must BLOCK at the window budget (D-06) — 2 MiB completed with a never-reading consumer, flow control is not bounding memory"
+        );
+
+        // Leg B: D-06 isolation — the stalled consumer never stalls its
+        // siblings: a second stream on the SAME session round-trips
+        // byte-identically right now.
+        let mut b = pair.local.open_stream().await.expect("t4 stream B opens");
+        let payload_b = b"T4-SIBLING|0123456789abcdef|ISOLATED";
+        let sibling = tokio::time::timeout(Duration::from_secs(10), async {
+            b.write_all(payload_b).await?;
+            let mut got = vec![0u8; payload_b.len()];
+            b.read_exact(&mut got).await?;
+            b.shutdown().await?;
+            let mut one = [0u8; 1];
+            match b.read(&mut one).await {
+                Ok(0) => {}
+                Ok(n) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Other,
+                        format!("unexpected {n} bytes at B EOF"),
+                    ));
+                }
+                Err(e) => return Err(e),
+            }
+            Ok::<Vec<u8>, io::Error>(got)
+        })
+        .await
+        .expect(
+            "t4 sibling flow must finish within 10 s while A is stalled (D-06 stream independence)",
+        )
+        .expect("t4 sibling flow io");
+        assert_eq!(
+            sibling, payload_b,
+            "t4_slow_consumer_bounded: the sibling stream must round-trip byte-identically while stream A is stall-blocked"
+        );
+
+        // Resume: the reader reads, the credit refills, the writer unblocks and
+        // the WHOLE 2 MiB drains (D-07: the stall resumes cleanly, it was never
+        // an abort).
+        resume_tx.send(()).expect("t4 resume fires");
+        let writer_done = tokio::time::timeout(Duration::from_secs(10), &mut writer)
+            .await
+            .expect("t4: the resumed writer must complete within 10 s");
+        writer_done.expect("t4 writer task must not panic");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while received_a.load(Ordering::SeqCst) < 2 * 1024 * 1024 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "t4: the full 2 MiB must drain within 10 s of the resume"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            received_a.load(Ordering::SeqCst),
+            2 * 1024 * 1024,
+            "t4_slow_consumer_bounded: exactly the full 2 MiB drains — bytes-in-flight were only ever the window budget (D-06)"
+        );
+        assert!(
+            pair.local.is_alive() && pair.remote.is_alive(),
+            "t4_slow_consumer_bounded: the session survives a stalled consumer (no stall timers, D-07)"
+        );
+        remote_task.abort();
+        pair.abort_all();
+    }
+
+    /// T1 through the mux (the pump_m0::t1_halfclose shape on a session): the
+    /// client writes its request, half-closes the write direction, and STILL
+    /// reads the echo's full remaining response to Ok(0) EOF while the local
+    /// pump reports Graceful — FIN propagates per direction through the two
+    /// stream legs and the two pump hops.
+    #[tokio::test]
+    async fn half_close_through_mux() {
+        let pair = session_pair(
+            session::yamux_config(),
+            SessionConfig::production(),
+            "half_close_through_mux",
+        )
+        .await;
+        let (echo, echo_addr) = bind().await;
+        let echo_handle = spawn_echo(echo);
+        let mut map = HashMap::new();
+        map.insert(TARGET.to_string(), echo_addr);
+        let (resolver, _asked) = FixedResolver::new(map);
+        let server = tokio::spawn(serve_data_streams(pair.remote.clone(), resolver));
+
+        // The local side: open + data hello, then the production serve-shaped
+        // pump over a real client socket pair.
+        let mut stream = pair
+            .local
+            .open_stream()
+            .await
+            .expect("half-close stream opens");
+        write_data_hello(&mut stream, TARGET)
+            .await
+            .expect("data hello write");
+        let (cl, cl_addr) = bind().await;
+        let client = TcpStream::connect(cl_addr)
+            .await
+            .expect("half-close client connects");
+        let (accepted, _) = cl.accept().await.expect("half-close client accepted");
+        if configure_tcp(&accepted).is_err() {
+            panic!("half-close client socket configure");
+        }
+        let pump_task = tokio::spawn(pump(accepted, stream));
+
+        let mut client = client;
+        client
+            .write_all(PAYLOAD)
+            .await
+            .expect("half-close client writes the request");
+        client
+            .shutdown()
+            .await
+            .expect("half-close client shutdown(WR)");
+        let mut got = vec![0u8; PAYLOAD.len()];
+        client
+            .read_exact(&mut got)
+            .await
+            .expect("half-close client still reads the full echo after shutdown(WR)");
+        assert_eq!(
+            got, PAYLOAD,
+            "half_close_through_mux: the client must still receive the remaining response bytes after its shutdown(WR) — T1 through the mux"
+        );
+        let mut one = [0u8; 1];
+        let n = client
+            .read(&mut one)
+            .await
+            .expect("half-close client final read");
+        assert_eq!(
+            n, 0,
+            "half_close_through_mux: the client must see Ok(0) EOF after the response"
+        );
+        let report = pump_task.await.expect("local pump finishes");
+        assert_eq!(
+            report.reason,
+            CloseReason::Graceful,
+            "half_close_through_mux: the local pump report must be Graceful (the twice-verified T1 chain, now on a session)"
+        );
+        server.abort();
+        echo_handle.abort();
+        pair.abort_all();
+    }
+
+    /// One-shot echo: reads one chunk and answers, then closes GRACEFULLY
+    /// (plain drop, FIN — no linger armed) — the fin_vs_rst graceful leg's
+    /// target shape.
+    fn spawn_echo_once(listener: TcpListener) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 1024];
+            match sock.read(&mut buf).await {
+                Ok(n) if n > 0 => {
+                    let _ = sock.write_all(&buf[..n]).await;
+                }
+                _ => {}
+            }
+            // drop => graceful FIN, nothing pending (the pump_m0 t2 shape).
+        })
+    }
+
+    /// T2 + D-01 distinction at the mux layer (the pump_m0::t2_fin_vs_rst
+    /// contract on a session): a graceful target close surfaces as Ok(0) EOF
+    /// through the whole chain, while a remote-side drop of the stream
+    /// WITHOUT poll_close (yamux RST) surfaces as ErrorKind::ConnectionReset —
+    /// never Ok(0) — at the client.
+    #[tokio::test]
+    async fn fin_vs_rst_through_mux() {
+        // Leg 1 (graceful): the one-shot echo answers then closes cleanly —
+        // the client reads its response then Ok(0).
+        let pair = session_pair(
+            session::yamux_config(),
+            SessionConfig::production(),
+            "fin_vs_rst_through_mux graceful",
+        )
+        .await;
+        let (echo, echo_addr) = bind().await;
+        let echo_handle = spawn_echo_once(echo);
+        let mut map = HashMap::new();
+        map.insert(TARGET.to_string(), echo_addr);
+        let (resolver, _asked) = FixedResolver::new(map);
+        let server = tokio::spawn(serve_data_streams(pair.remote.clone(), resolver));
+
+        let mut stream = pair
+            .local
+            .open_stream()
+            .await
+            .expect("graceful-leg stream opens");
+        write_data_hello(&mut stream, TARGET)
+            .await
+            .expect("graceful-leg data hello");
+        let (cl, cl_addr) = bind().await;
+        let client = TcpStream::connect(cl_addr)
+            .await
+            .expect("graceful-leg client connects");
+        let (accepted, _) = cl.accept().await.expect("graceful-leg client accepted");
+        if configure_tcp(&accepted).is_err() {
+            panic!("graceful-leg client configure");
+        }
+        let pump_task = tokio::spawn(pump(accepted, stream));
+
+        let mut client = client;
+        client
+            .write_all(PAYLOAD)
+            .await
+            .expect("graceful-leg client writes");
+        // The graceful target close: after the echo the client reads Ok(0).
+        client
+            .shutdown()
+            .await
+            .expect("graceful-leg client shutdown(WR)");
+        let mut got = vec![0u8; PAYLOAD.len()];
+        client
+            .read_exact(&mut got)
+            .await
+            .expect("graceful-leg client reads the echo");
+        assert_eq!(
+            got, PAYLOAD,
+            "fin_vs_rst_through_mux: graceful leg must deliver the echo byte-identically"
+        );
+        let mut one = [0u8; 1];
+        let n = client
+            .read(&mut one)
+            .await
+            .expect("graceful-leg client final read");
+        assert_eq!(
+            n, 0,
+            "fin_vs_rst_through_mux: a graceful target close must surface as Ok(0) EOF at the client"
+        );
+        let report = pump_task.await.expect("graceful-leg pump finishes");
+        assert_eq!(
+            report.reason,
+            CloseReason::Graceful,
+            "fin_vs_rst_through_mux: graceful leg pump report must be Graceful"
+        );
+        server.abort();
+        echo_handle.abort();
+        pair.abort_all();
+
+        // Leg 2 (reset): the remote takes the inbound stream and drops it
+        // without poll_close => a real yamux RST frame => the client read is
+        // ErrorKind::ConnectionReset, NEVER Ok(0).
+        let pair2 = session_pair(
+            session::yamux_config(),
+            SessionConfig::production(),
+            "fin_vs_rst_through_mux reset",
+        )
+        .await;
+        let remote_drop = tokio::spawn({
+            let remote = pair2.remote.clone();
+            async move {
+                let stream = remote
+                    .next_inbound_stream()
+                    .await
+                    .expect("reset-leg stream arrives");
+                let stream = remote.wrap_inbound_stream(stream);
+                drop(stream); // no poll_close => yamux RST (D-01/T2)
+            }
+        });
+        let mut stream = pair2
+            .local
+            .open_stream()
+            .await
+            .expect("reset-leg stream opens");
+        // A flow means bytes on the wire: the write carries the SYN frame to
+        // the remote (yamux piggybacks SYN on the first frame), which then
+        // resets the stream mid-flow.
+        stream
+            .write_all(b"RESET-LEG")
+            .await
+            .expect("reset-leg client writes");
+        let mut buf = [0u8; 128];
+        let observed = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buf))
+            .await
+            .expect("reset-leg read must resolve within 10 s");
+        match observed {
+            Ok(0) => panic!(
+                "fin_vs_rst_through_mux: a stream RESET must never surface as graceful EOF (Ok(0))"
+            ),
+            Ok(n) => panic!(
+                "fin_vs_rst_through_mux: reset leg received {n} unexpected bytes — nothing may flow"
+            ),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            Err(e) => panic!(
+                "fin_vs_rst_through_mux: the reset leg must observe ErrorKind::ConnectionReset, got {e:?}"
+            ),
+        }
+        assert!(
+            pair2.local.is_alive() && pair2.remote.is_alive(),
+            "fin_vs_rst_through_mux: a per-stream RST must never tear the session (MUX-03)"
+        );
+        remote_drop.abort();
+        pair2.abort_all();
+    }
+
+    /// Silent-death fixture remote's sink leg: reads an inbound data stream and
+    /// discards the bytes. Every read replenishes the stream's receive window,
+    /// and the resulting yamux WindowUpdate frames are the traffic that keeps
+    /// the LOCAL's inbound-freshness stamp young (D-05 counts any traffic) —
+    /// the fixture needs the session to be unambiguously healthy until the
+    /// injector detonates. Draining also lets the local's 1 MiB writes
+    /// complete, so both flows are parked mid-transfer in their read stage
+    /// when the death lands (a window-starved write stage is equally valid —
+    /// the flows accept ConnectionReset from either, D-01).
+    async fn discard_inbound_stream(stream: yamux::Stream) {
+        let mut stream = stream.compat();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    /// D-01 under test: a silently killed session (NAT-reap simulation — the
+    /// fixture remote forgets its connection state: no FIN, no RST, complete
+    /// wire silence) surfaces to EVERY in-flight flow as
+    /// Err(ErrorKind::ConnectionReset) within the injected heartbeat window
+    /// (3 x 50 ms + slack) — panicking on any Ok(0) graceful EOF and on any
+    /// unexpected bytes, and the session is declared dead. The remote is a
+    /// fixture-owned raw yamux client because production seams can never emit
+    /// corpse-silence; the local rides the production accept_ready with the
+    /// fast injectable timings.
+    #[tokio::test]
+    async fn session_death_resets_all() {
+        let cfg = session::yamux_config();
+        let timings = SessionConfig {
+            hb_interval: Duration::from_millis(50),
+            dead_after: Duration::from_millis(150),
+            ..SessionConfig::production()
+        };
+        let (listener, addr) = bind().await;
+        let dialed = TcpStream::connect(addr).await.expect("death fixture dial");
+        let (accepted, _) = listener.accept().await.expect("death fixture accept");
+        drop(listener);
+
+        let (inject_tx, inject_rx) = oneshot::channel::<()>();
+        let remote_task = tokio::spawn({
+            let cfg = cfg.clone();
+            async move {
+                let mut conn = Connection::new(dialed.compat(), cfg, Mode::Client);
+                let control = poll_fn(|cx| conn.poll_new_outbound(cx))
+                    .await
+                    .expect("death fixture control open");
+                let mut control = control.compat();
+                write_control_hello(&mut control, HelloRole::Remote)
+                    .await
+                    .expect("death fixture control hello write");
+                // Drive the connection by hand until the local's [1][ROLE_LOCAL]
+                // reply lands on the control stream: nothing reaches the wire
+                // unless the connection is polled, and the local's heartbeat is
+                // already counting silent windows — if the handshake merely
+                // parked here the local would declare a healthy remote dead.
+                // Data streams may arrive as soon as the local finished its OWN
+                // accept side (id 2+ — the test flows start right after); each
+                // is drained immediately so the inbound window updates keep the
+                // local's heartbeat satisfied until the injector detonates.
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                let mut role = None;
+                let mut kept = Vec::new();
+                while role.is_none() {
+                    match poll_fn(|cx| Pin::new(&mut conn).poll_next_inbound(cx)).await {
+                        Some(Ok(stream)) => {
+                            tokio::spawn(discard_inbound_stream(stream));
+                        }
+                        Some(Err(e)) => {
+                            panic!("death fixture remote failed amid the handshake: {e:?}")
+                        }
+                        None => panic!("death fixture remote closed amid the handshake"),
+                    }
+                    if let Ok(Ok(read)) = tokio::time::timeout(
+                        Duration::from_millis(10),
+                        read_control_hello(&mut control),
+                    )
+                    .await
+                    {
+                        role = Some(read);
+                    }
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "death fixture: the control reply must arrive within 5 s"
+                    );
+                }
+                assert_eq!(
+                    role,
+                    Some(Some(HelloRole::Local)),
+                    "death fixture: the local must reply [1][ROLE_LOCAL]"
+                );
+                kept.push(control.into_inner());
+                // Healthy phase: every arriving data stream is drained (the
+                // window-update traffic IS the liveness), the control stream is
+                // held in session-long custody. The local may only judge this
+                // remote dead once its inbound traffic actually stops — the
+                // exact moment the injector fires — so a teardown before then
+                // means the drain broke and must surface loudly, never be
+                // masked into a fake D-01 pass.
+                let mut inject = std::pin::pin!(inject_rx);
+                loop {
+                    tokio::select! {
+                        _ = &mut inject => break,
+                        inbound = poll_fn(|cx| Pin::new(&mut conn).poll_next_inbound(cx)) => {
+                            match inbound {
+                                Some(Ok(stream)) => {
+                                    tokio::spawn(discard_inbound_stream(stream));
+                                }
+                                Some(Err(e)) => panic!("death fixture remote failed prematurely: {e:?}"),
+                                None => panic!("death fixture remote closed prematurely"),
+                            }
+                        }
+                    }
+                }
+                // Silent death (NAT reap): the connection state is forgotten —
+                // no FIN, no RST, no more polling, no more heartbeat pings —
+                // process exit reaps the fds (RESEARCH Wave-0 injector). The
+                // drain tasks' eventual stream drops queue ResetStream
+                // commands, but a forgotten connection never polls again, so
+                // NOTHING ever reaches the wire: the corpse is byte-silent by
+                // construction.
+                std::mem::forget(conn);
+                std::mem::forget(kept);
+                futures::future::pending::<()>().await
+            }
+        });
+
+        // The local side: the production accept_ready with the fast heartbeat.
+        let local = Arc::new(
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                session::accept_ready(accepted, cfg, timings),
+            )
+            .await
+            .expect("death fixture: accept_ready must resolve within 10 s")
+            .expect("death fixture: accept_ready must complete the control handshake"),
+        );
+
+        // Two in-flight flows mid-transfer on the ONE session.
+        let written = Arc::new(AtomicUsize::new(0));
+        let run_flow = |local: Arc<SessionHandle>, token: u8, written: Arc<AtomicUsize>| {
+            tokio::spawn(async move {
+                let payload = vec![0x5Cu8; 1024 * 1024]; // 1 MiB per flow
+                let mut s = local
+                    .open_stream()
+                    .await
+                    .expect("death fixture flow stream opens");
+                match s.write_all(&payload).await {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {
+                        written.fetch_add(1, Ordering::SeqCst);
+                        return; // death during the write leg is equally valid
+                    }
+                    Err(e) => panic!(
+                        "session_death_resets_all: flow {token} write must complete or surface ConnectionReset, got {e:?}"
+                    ),
+                }
+                written.fetch_add(1, Ordering::SeqCst);
+                // Mid-transfer: the dead peer never answers — D-01 requires a
+                // reset to surface, NEVER a graceful Ok(0).
+                let mut buf = [0u8; 64];
+                match s.read(&mut buf).await {
+                    Ok(0) => panic!(
+                        "session_death_resets_all: flow {token} saw graceful EOF (Ok(0)) — a silently killed session must surface Err(ConnectionReset), never a graceful close (D-01)"
+                    ),
+                    Ok(n) => panic!(
+                        "session_death_resets_all: flow {token} received {n} unexpected bytes"
+                    ),
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+                    Err(e) => panic!(
+                        "session_death_resets_all: flow {token} must observe ErrorKind::ConnectionReset, got {e:?}"
+                    ),
+                }
+            })
+        };
+        let f1 = run_flow(local.clone(), 1, written.clone());
+        let f2 = run_flow(local.clone(), 2, written.clone());
+
+        // Let the flows reach mid-transfer (capped: a window-starved write is
+        // equally mid-transfer), then detonate the silent death.
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            wait_until(&written, 2, "session_death_resets_all"),
+        )
+        .await;
+        let inject_at = tokio::time::Instant::now();
+        inject_tx.send(()).expect("death injector fires");
+        let (r1, r2) =
+            tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(f1, f2) })
+                .await
+                .expect("both flows must observe the death within the deadline");
+        let elapsed = inject_at.elapsed();
+        let slack = Duration::from_secs(2);
+        assert!(
+            elapsed <= 3 * timings.hb_interval + slack,
+            "session_death_resets_all: the death must surface within 3 heartbeat windows (150 ms) + slack, took {elapsed:?}"
+        );
+        r1.expect("flow 1 must not panic");
+        r2.expect("flow 2 must not panic");
+        assert!(
+            !local.is_alive(),
+            "session_death_resets_all: the heartbeat must declare the silent session dead"
+        );
+        remote_task.abort();
     }
 }
