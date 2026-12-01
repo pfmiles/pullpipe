@@ -413,26 +413,30 @@ pub const SESSION_DEAD_AFTER: Duration = Duration::from_secs(45); // accept-gate
 
 **If this table is empty:** n/a — six recommendations flagged above are planner-level encodings of locked decisions, not gaps in decision authority.
 
-## Open Questions
+## Open Questions (RESOLVED)
 
 1. **Miss-counting semantics ("3 miss" precise format)**
    - What we know: locked membrane = 15 s cadence, ~1 min death window. yamux keeps one ping in flight, so misses must be measured on inbound silence.
    - What's unclear: whether miss #N = "no inbound for N full intervals" (recommended) or a resettable counter on failed emission slots — planner discretion per CONTEXT.
    - Recommendation: use the inbound-freshness counter (A6); document in the plan that no public API can observe pongs, so this is the only honest signal.
+   - **RESOLVED —** inbound-freshness counter adopted: a miss = one FULL 15 s window with zero inbound bytes; any-direction traffic or ping refreshes the stamp; 3 consecutive misses ⇒ dead (≈ 45 s); accept gate = `now - last_activity <= SESSION_DEAD_AFTER` (03-01-PLAN.md Phase Notes OQ1; fixture-pinned by 03-03-PLAN.md via `stale_session_never_reaches_client` + `heartbeat_dead_peer`).
 
 2. **Stream cap number (16 vs larger)**
    - What we know: spike exercised 16 with its 8 MiB window invariant (≥ 256 KiB × 16); single-user scope; `TooManyStreams` overshoot resets only the new accept.
    - What's unclear: whether 16 concurrent flows is the product ceiling or merely a starting default.
    - Recommendation: ship 16 in wave 1, run the MUX-03 concurrent fixture at 2× and 8×, tune the constant before the phase gate. No user decision needed.
+   - **RESOLVED —** ship 16 (the 8 MiB ≥ 256 KiB × 16 invariant holds), enforced opener-side in src/local.rs: over-cap resets ONE accept with an INFO line and the session survives; the 03-02 overflow leg drives the factory at max_num_streams(2) (03-01-PLAN.md Phase Notes OQ2).
 
 3. **hello version byte for M1 data streams (1 vs 2)**
    - What we know: M0 `HELLO_VERSION = 1`; the M1 data hello rides a different transport (yamux stream), so version bytes cannot collide across transports; D-09's "单 v1 版次" statement targets the control hello.
    - What's unclear: whether the M1 data hello should bump to 2 to force-mismatch hypothetical M0-shaped peers.
    - Recommendation: keep `1` (transport disambiguates; the validation chain shares one code path); the control hello also starts at `1`. This is the planner's hello-encoding discretion.
+   - **RESOLVED —** keep `1` (transport disambiguates; the validation chain shares one code path); the control hello also starts at `1` with the version-gated extension slot (03-01-PLAN.md Phase Notes OQ3).
 
 4. **`read_after_close` true vs false in production Configuration**
    - What we know: the triage adapter intercepts before yamux's drained-EOF can reach the pump, so the knob only affects behavior inside the adapter's shadow.
    - Recommendation: explicit `true` (default parity, spike-proven) — defense in depth argues for `false` (instant EOF on dead connections), but the adapter makes the point moot; planner may choose either and must keep it explicit.
+   - **RESOLVED —** explicit `true` (default parity, spike-proven) — the triage adapter preempts the drained-EOF behavior and the knob stays explicit per the anti-pattern list (03-01-PLAN.md Phase Notes OQ4).
 
 ## Environment Availability
 
@@ -468,7 +472,7 @@ pub const SESSION_DEAD_AFTER: Duration = Duration::from_secs(45); // accept-gate
 | MUX-02 (T4) | stalled consumer: window-backed pressure; bounded bytes-in-flight; other streams unaffected | integration + unit | `cargo test --test mux_m1 -- t4_slow_consumer_bounded` | ❌ Wave 0 |
 | MUX-03 | N concurrent clients → independent byte-identical echoes; cap overflow resets only the excess accept | integration | `cargo test --test mux_m1 -- concurrent_accepts` | ❌ Wave 0 |
 | MUX-04 | idle session survives (heartbeat pings), silent-dead peer detected within ~dead window | integration | `cargo test --test mux_m1 -- heartbeat_dead_peer` | ❌ Wave 0 |
-| WR-06 (folded, must-have) | accept on an expired-heartbeat session must NEVER reach a client: assert `ConnectionReset` within `READY_WAIT+slack`, panic on `Ok(0)` | failure injection | `cargo test --test mux_m1 -- wr06_stale_session_accept_gate` | ❌ Wave 0 |
+| WR-06 (folded, must-have) | accept on an expired-heartbeat session must NEVER reach a client: assert `ConnectionReset` within `READY_WAIT+slack`, panic on `Ok(0)` | failure injection | `cargo test --test mux_m1 -- stale_session_never_reaches_client` | ❌ Wave 0 |
 | TRSP-02/03/04 regression through the mux | half-close, FIN≠RST, NODELAY survive the transport swap | integration | `cargo test --test pump_m0` (untouched) + M1-equivalents | pump_m0 ✅; M1-equivalents ❌ Wave 0 |
 
 ### Sampling Rate
