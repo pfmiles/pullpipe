@@ -1,4 +1,4 @@
-//! MUX-01/MUX-02/MUX-03 fixture suite (mux_m1), built on the 03-01 session
+//! MUX-01..04/WR-06 fixture suite (mux_m1), built on the 03-01 session
 //! seams: every happy path rides the PRODUCTION entry points — the session-pair
 //! factory drives `session::accept_ready` (Mode::Server, the local role) and
 //! `session::establish` (Mode::Client, the remote role) over real 127.0.0.1
@@ -32,10 +32,10 @@ use pullpipe::hello::{
     CONTROL_HELLO_VERSION, HelloRole, ROLE_LOCAL, read_control_hello, read_data_hello,
     write_control_hello, write_data_hello,
 };
-use pullpipe::local::{AcceptKind, feeder, serve, session_acceptor};
+use pullpipe::local::{AcceptKind, READY_WAIT, feeder, serve, session_acceptor};
 use pullpipe::pump::{CloseReason, configure_tcp, pump};
 use pullpipe::remote::TargetResolver;
-use pullpipe::session::{self, SessionConfig, SessionHandle, SessionStream};
+use pullpipe::session::{self, HEARTBEAT_INTERVAL, SessionConfig, SessionHandle, SessionStream};
 
 mod mux_m1 {
     use super::*;
@@ -1260,6 +1260,109 @@ mod mux_m1 {
         }
     }
 
+    /// The silent-death injector (RESEARCH Wave-0 shape, the 03-02 pattern now
+    /// shared by every death-class fixture): a fixture-owned raw yamux client
+    /// whose connection state the fixture FORGETS on the inject signal — no
+    /// FIN, no RST, complete wire silence (NAT-reap simulation; process exit
+    /// reaps the fds; production seams can never emit corpse-silence, so the
+    /// remote is hand-rolled). The remote completes the control hello, then
+    /// drains every inbound data stream until the signal — the reads replenish
+    /// credit and the resulting window-update frames keep the local's
+    /// inbound-freshness stamp young (D-05 counts any traffic) — so the
+    /// injector is the sole death cause and the 3-miss deadline measures the
+    /// real D-01/D-03 latency, never a premature false kill.
+    fn spawn_silent_death_remote(
+        name: &'static str,
+        dialed: TcpStream,
+        cfg: yamux::Config,
+    ) -> (tokio::task::JoinHandle<()>, oneshot::Sender<()>) {
+        let (inject_tx, inject_rx) = oneshot::channel::<()>();
+        let remote_task = tokio::spawn(async move {
+            let mut conn = Connection::new(dialed.compat(), cfg, Mode::Client);
+            let control = poll_fn(|cx| conn.poll_new_outbound(cx))
+                .await
+                .unwrap_or_else(|e| panic!("{name}: control open must succeed: {e}"));
+            let mut control = control.compat();
+            write_control_hello(&mut control, HelloRole::Remote)
+                .await
+                .unwrap_or_else(|e| panic!("{name}: control hello write: {e}"));
+            // Drive the connection by hand until the local's [1][ROLE_LOCAL]
+            // reply lands on the control stream: nothing reaches the wire
+            // unless the connection is polled, and the local's heartbeat is
+            // already counting silent windows — if the handshake merely
+            // parked here the local would declare a healthy remote dead.
+            // Data streams may arrive as soon as the local finished its OWN
+            // accept side (id 2+); each is drained immediately so the inbound
+            // window updates keep the local's heartbeat satisfied until the
+            // injector detonates.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let mut role = None;
+            let mut kept = Vec::new();
+            while role.is_none() {
+                match poll_fn(|cx| Pin::new(&mut conn).poll_next_inbound(cx)).await {
+                    Some(Ok(stream)) => {
+                        tokio::spawn(discard_inbound_stream(stream));
+                    }
+                    Some(Err(e)) => {
+                        panic!("{name} remote failed amid the handshake: {e:?}")
+                    }
+                    None => panic!("{name} remote closed amid the handshake"),
+                }
+                if let Ok(Ok(read)) = tokio::time::timeout(
+                    Duration::from_millis(10),
+                    read_control_hello(&mut control),
+                )
+                .await
+                {
+                    role = Some(read);
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "{name}: the control reply must arrive within 5 s"
+                );
+            }
+            assert_eq!(
+                role,
+                Some(Some(HelloRole::Local)),
+                "{name}: the local must reply [1][ROLE_LOCAL]"
+            );
+            kept.push(control.into_inner());
+            // Healthy phase: every arriving data stream is drained (the
+            // window-update traffic IS the liveness), the control stream is
+            // held in session-long custody. The local may only judge this
+            // remote dead once its inbound traffic actually stops — the
+            // exact moment the injector fires — so a teardown before then
+            // means the drain broke and must surface loudly, never be
+            // masked into a fake pass.
+            let mut inject = std::pin::pin!(inject_rx);
+            loop {
+                tokio::select! {
+                    _ = &mut inject => break,
+                    inbound = poll_fn(|cx| Pin::new(&mut conn).poll_next_inbound(cx)) => {
+                        match inbound {
+                            Some(Ok(stream)) => {
+                                tokio::spawn(discard_inbound_stream(stream));
+                            }
+                            Some(Err(e)) => panic!("{name} remote failed prematurely: {e:?}"),
+                            None => panic!("{name} remote closed prematurely"),
+                        }
+                    }
+                }
+            }
+            // Silent death (NAT reap): the connection state is forgotten —
+            // no FIN, no RST, no more polling, no more heartbeat pings —
+            // process exit reaps the fds (RESEARCH Wave-0 injector). The
+            // drain tasks' eventual stream drops queue ResetStream
+            // commands, but a forgotten connection never polls again, so
+            // NOTHING ever reaches the wire: the corpse is byte-silent by
+            // construction.
+            std::mem::forget(conn);
+            std::mem::forget(kept);
+            futures::future::pending::<()>().await
+        });
+        (remote_task, inject_tx)
+    }
+
     /// D-01 under test: a silently killed session (NAT-reap simulation — the
     /// fixture remote forgets its connection state: no FIN, no RST, complete
     /// wire silence) surfaces to EVERY in-flight flow as
@@ -1282,93 +1385,8 @@ mod mux_m1 {
         let (accepted, _) = listener.accept().await.expect("death fixture accept");
         drop(listener);
 
-        let (inject_tx, inject_rx) = oneshot::channel::<()>();
-        let remote_task = tokio::spawn({
-            let cfg = cfg.clone();
-            async move {
-                let mut conn = Connection::new(dialed.compat(), cfg, Mode::Client);
-                let control = poll_fn(|cx| conn.poll_new_outbound(cx))
-                    .await
-                    .expect("death fixture control open");
-                let mut control = control.compat();
-                write_control_hello(&mut control, HelloRole::Remote)
-                    .await
-                    .expect("death fixture control hello write");
-                // Drive the connection by hand until the local's [1][ROLE_LOCAL]
-                // reply lands on the control stream: nothing reaches the wire
-                // unless the connection is polled, and the local's heartbeat is
-                // already counting silent windows — if the handshake merely
-                // parked here the local would declare a healthy remote dead.
-                // Data streams may arrive as soon as the local finished its OWN
-                // accept side (id 2+ — the test flows start right after); each
-                // is drained immediately so the inbound window updates keep the
-                // local's heartbeat satisfied until the injector detonates.
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-                let mut role = None;
-                let mut kept = Vec::new();
-                while role.is_none() {
-                    match poll_fn(|cx| Pin::new(&mut conn).poll_next_inbound(cx)).await {
-                        Some(Ok(stream)) => {
-                            tokio::spawn(discard_inbound_stream(stream));
-                        }
-                        Some(Err(e)) => {
-                            panic!("death fixture remote failed amid the handshake: {e:?}")
-                        }
-                        None => panic!("death fixture remote closed amid the handshake"),
-                    }
-                    if let Ok(Ok(read)) = tokio::time::timeout(
-                        Duration::from_millis(10),
-                        read_control_hello(&mut control),
-                    )
-                    .await
-                    {
-                        role = Some(read);
-                    }
-                    assert!(
-                        tokio::time::Instant::now() < deadline,
-                        "death fixture: the control reply must arrive within 5 s"
-                    );
-                }
-                assert_eq!(
-                    role,
-                    Some(Some(HelloRole::Local)),
-                    "death fixture: the local must reply [1][ROLE_LOCAL]"
-                );
-                kept.push(control.into_inner());
-                // Healthy phase: every arriving data stream is drained (the
-                // window-update traffic IS the liveness), the control stream is
-                // held in session-long custody. The local may only judge this
-                // remote dead once its inbound traffic actually stops — the
-                // exact moment the injector fires — so a teardown before then
-                // means the drain broke and must surface loudly, never be
-                // masked into a fake D-01 pass.
-                let mut inject = std::pin::pin!(inject_rx);
-                loop {
-                    tokio::select! {
-                        _ = &mut inject => break,
-                        inbound = poll_fn(|cx| Pin::new(&mut conn).poll_next_inbound(cx)) => {
-                            match inbound {
-                                Some(Ok(stream)) => {
-                                    tokio::spawn(discard_inbound_stream(stream));
-                                }
-                                Some(Err(e)) => panic!("death fixture remote failed prematurely: {e:?}"),
-                                None => panic!("death fixture remote closed prematurely"),
-                            }
-                        }
-                    }
-                }
-                // Silent death (NAT reap): the connection state is forgotten —
-                // no FIN, no RST, no more polling, no more heartbeat pings —
-                // process exit reaps the fds (RESEARCH Wave-0 injector). The
-                // drain tasks' eventual stream drops queue ResetStream
-                // commands, but a forgotten connection never polls again, so
-                // NOTHING ever reaches the wire: the corpse is byte-silent by
-                // construction.
-                std::mem::forget(conn);
-                std::mem::forget(kept);
-                futures::future::pending::<()>().await
-            }
-        });
+        let (remote_task, inject_tx) =
+            spawn_silent_death_remote("death fixture", dialed, cfg.clone());
 
         // The local side: the production accept_ready with the fast heartbeat.
         let local = Arc::new(
@@ -1447,5 +1465,353 @@ mod mux_m1 {
             "session_death_resets_all: the heartbeat must declare the silent session dead"
         );
         remote_task.abort();
+    }
+
+    /// WR-06 / D-05 under test (the locked direct_m0:414-481 miss-shape on a
+    /// session): a session that flowed real traffic, then lost its peer
+    /// silently (the injector), rides the heartbeat past the dead-window and
+    /// can therefore NEVER be handed to an accept — the production serve path
+    /// resets the client exactly like the D-02 miss (Err(ConnectionReset)
+    /// within READY_WAIT + 3 s slack; Ok(0) PANICS; unexpected bytes panic;
+    /// the serve loop survives). The accept-time gate is the single
+    /// atomic-read freshness stamp — ZERO accept-time probing (the locked
+    /// D-05 shape). Control leg: an established, un-killed session serves an
+    /// accept immediately (the handshake self-proved freshness and live
+    /// traffic keeps the stamp young — freshness is never falsely rejected).
+    /// All timing is injected (50 ms / 150 ms): the fixture runs in
+    /// milliseconds, never a real 45 s.
+    #[tokio::test]
+    async fn stale_session_never_reaches_client() {
+        // — stale leg: flow-in, kill silently, let the heartbeat stale the
+        //   session, then drive a client accept through the PRODUCTION serve
+        //   gate with the stale session registered —
+        let cfg = session::yamux_config();
+        let timings = SessionConfig {
+            hb_interval: Duration::from_millis(50),
+            dead_after: Duration::from_millis(150),
+            ..SessionConfig::production()
+        };
+        let (listener, addr) = bind().await;
+        let dialed = TcpStream::connect(addr).await.expect("stale fixture dial");
+        let (accepted, _) = listener.accept().await.expect("stale fixture accept");
+        drop(listener);
+        let (remote_task, inject_tx) =
+            spawn_silent_death_remote("stale_session_never_reaches_client", dialed, cfg.clone());
+        let local = Arc::new(
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                session::accept_ready(accepted, cfg, timings),
+            )
+            .await
+            .expect("stale fixture: accept_ready must resolve within 10 s")
+            .expect("stale fixture: accept_ready must complete the control handshake"),
+        );
+        // Flow-in: one data stream proves the session serves traffic while it
+        // is live (WR-06 targets a session that WAS live).
+        let mut flow = local
+            .open_stream()
+            .await
+            .expect("stale fixture: flow-in stream opens");
+        write_data_hello(&mut flow, TARGET)
+            .await
+            .expect("stale fixture: flow-in data hello");
+        flow.write_all(b"WR-06-FLOW-IN|0123456789")
+            .await
+            .expect("stale fixture: flow-in bytes cross the live session");
+
+        // Silent death; the injected heartbeat runs the session stale — the
+        // death is declared by the local drive task's inbound-freshness gate
+        // within the bounded 3-window shape.
+        let inject_at = tokio::time::Instant::now();
+        inject_tx.send(()).expect("stale fixture injector fires");
+        tokio::time::timeout(
+            3 * timings.hb_interval + Duration::from_secs(2),
+            local.wait_death(),
+        )
+        .await
+        .expect("stale fixture: the heartbeat must declare the silent session dead within 3 windows + slack");
+        assert!(
+            inject_at.elapsed() <= 3 * timings.hb_interval + Duration::from_secs(2),
+            "stale_session_never_reaches_client: death must be declared within 3 heartbeat windows (150 ms) + slack, took {:?}",
+            inject_at.elapsed()
+        );
+        assert!(
+            !local.is_alive(),
+            "stale_session_never_reaches_client: the 3-miss inbound-freshness gate must poison the session"
+        );
+        // Settle past the full dead_after window so the accept-time stamp read
+        // is unambiguously stale (the WR-06 race window is that one read).
+        tokio::time::sleep(timings.dead_after + Duration::from_millis(100)).await;
+        assert!(
+            !local.is_fresh(tokio::time::Instant::now()),
+            "stale_session_never_reaches_client: the shared stamp must read stale once the heartbeat dead-window has passed (D-05 one-way gate)"
+        );
+
+        // The production-shaped serve path with the STALE session registered.
+        let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
+        let (session_tx, session_rx) = mpsc::channel::<Arc<SessionHandle>>(1);
+        let serve_handle = tokio::spawn(serve(
+            client_rx,
+            session_rx,
+            TargetAddr::parse_str(TARGET).expect("fixture target parses"),
+        ));
+        let (l1, l1_addr) = bind().await;
+        session_tx
+            .send(local.clone())
+            .await
+            .expect("stale session seed into the serve registry");
+        let client = TcpStream::connect(l1_addr)
+            .await
+            .expect("stale-leg client connects to L1");
+        let (c_sock, c_peer) = l1.accept().await.expect("stale-leg client accepted");
+        client_tx
+            .send((c_sock, c_peer))
+            .await
+            .expect("stale-leg client handoff");
+
+        // The locked WR-06 assertion shape (direct_m0:426-450 donor): the
+        // client MUST observe the D-02 miss path — a reset, never a graceful
+        // close, never bytes, within READY_WAIT + 3 s slack.
+        let mut client = client;
+        let read_start = tokio::time::Instant::now();
+        let mut buf = [0u8; 128];
+        let capped = tokio::time::timeout(Duration::from_secs(8), client.read(&mut buf)).await;
+        match capped {
+            Ok(Ok(0)) => panic!(
+                "stale_session_never_reaches_client: the stale-session accept was closed gracefully (Ok(0)) — WR-06: the D-05 gate must RESET the accept, never close it"
+            ),
+            Ok(Ok(n)) => panic!(
+                "stale_session_never_reaches_client: the stale-session accept received {n} unexpected bytes — an expired-heartbeat session must never serve a flow"
+            ),
+            Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            Ok(Err(e)) => panic!(
+                "stale_session_never_reaches_client: the stale-session accept must observe ErrorKind::ConnectionReset (the D-02 miss path), got {e:?}"
+            ),
+            Err(_) => panic!(
+                "stale_session_never_reaches_client: the client read never resolved within 8 s — the D-05 stale gate never fired"
+            ),
+        }
+        assert!(
+            read_start.elapsed() <= READY_WAIT + Duration::from_secs(3),
+            "stale_session_never_reaches_client: the reset arrived after {:?}, beyond READY_WAIT (1 s) + 3 s slack — WR-06 is not bounded",
+            read_start.elapsed()
+        );
+        assert!(
+            !serve_handle.is_finished(),
+            "stale_session_never_reaches_client: the serve loop must survive the stale-session reset (the D-02 miss shape)"
+        );
+
+        // — control leg (freshness sanity): an established, un-killed session
+        //   serves an accept immediately — the handshake self-proved freshness
+        //   and live traffic keeps the stamp young; a fresh session is never
+        //   falsely rejected. A full byte-identical echo rides the gate.
+        let pair = session_pair(
+            session::yamux_config(),
+            SessionConfig::production(),
+            "stale_session_never_reaches_client control",
+        )
+        .await;
+        let (echo, echo_addr) = bind().await;
+        let echo_handle = spawn_echo(echo);
+        let mut map = HashMap::new();
+        map.insert(TARGET.to_string(), echo_addr);
+        let (resolver, asked) = FixedResolver::new(map);
+        let server = tokio::spawn(serve_data_streams(pair.remote.clone(), resolver));
+        session_tx
+            .send(pair.local.clone())
+            .await
+            .expect("fresh session seed into the serve registry");
+        let client2 = TcpStream::connect(l1_addr)
+            .await
+            .expect("control-leg client connects to L1");
+        let (c2, p2) = l1.accept().await.expect("control-leg client accepted");
+        client_tx
+            .send((c2, p2))
+            .await
+            .expect("control-leg client handoff");
+        let echoed = tokio::time::timeout(Duration::from_secs(20), async {
+            let mut client = client2;
+            client
+                .write_all(PAYLOAD)
+                .await
+                .expect("control-leg client sends the payload");
+            let mut got = vec![0u8; PAYLOAD.len()];
+            client
+                .read_exact(&mut got)
+                .await
+                .expect("control-leg client reads its echo back");
+            client
+                .shutdown()
+                .await
+                .expect("control-leg client shutdown(WR)");
+            let mut one = [0u8; 1];
+            let n = client
+                .read(&mut one)
+                .await
+                .expect("control-leg client reads past its echo");
+            assert_eq!(
+                n, 0,
+                "stale_session_never_reaches_client: the FRESH session's flow must close Graceful — Ok(0) right after its byte-identical echo, never a reset"
+            );
+            got
+        })
+        .await
+        .expect("control leg: the fresh-session accept must complete within 20 s");
+        assert_eq!(
+            echoed, PAYLOAD,
+            "stale_session_never_reaches_client: the fresh session must serve the accept immediately and byte-identically — freshness is never falsely rejected (control leg)"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![(TARGET_HOST.to_string(), TARGET_PORT)],
+            "stale_session_never_reaches_client: control leg resolves exactly once"
+        );
+        assert!(
+            !serve_handle.is_finished(),
+            "stale_session_never_reaches_client: the serve loop survives both legs"
+        );
+
+        for handle in [remote_task, server, echo_handle, serve_handle] {
+            handle.abort();
+        }
+        pair.abort_all();
+        drop(l1);
+        drop(flow);
+        drop(local);
+        drop(pair);
+    }
+
+    /// MUX-04 under test (D-03/D-04), leg by leg. Idle leg: a session pair at
+    /// the PRODUCTION heartbeat cadence exchanges NO data for more than four
+    /// full heartbeat windows and survives — the peer's yamux-native pings
+    /// keep the inbound-freshness stamp young over total silence. Death leg:
+    /// with the injected fast heartbeat the injector kills the remote
+    /// silently and the 3-miss inbound-freshness gate poison-flags the
+    /// session within the bounded dead_after window (~3 x hb_interval), every
+    /// flow thereafter surfacing Err(ConnectionReset) (D-01).
+    #[tokio::test]
+    async fn heartbeat_dead_peer() {
+        // — idle leg (production cadence, > 4 silent heartbeat windows of
+        //   zero data traffic): the peer's yamux ping/pong traffic refreshes
+        //   the stamp — D-03/D-04 idle survival. The production cadence is
+        //   the honest injected profile here: yamux 0.14.1's internal RTT
+        //   sampler paces its PINGs at one per 10 s (rtt.rs PING_INTERVAL,
+        //   single-in-flight), so sub-second windows carry zero pings and can
+        //   never demonstrate ping-refreshed survival with un-trafficked
+        //   silence — at 15 s windows every silent window contains at least
+        //   one refresh, exactly the production membrane. The fast injected
+        //   50 ms profile is the death-leg/WR-06 profile; idle survival is
+        //   production-paced by the pinned dependency's physics.
+        let pair = session_pair(
+            session::yamux_config(),
+            SessionConfig::production(),
+            "heartbeat_dead_peer idle",
+        )
+        .await;
+        let idle_start = tokio::time::Instant::now();
+        tokio::time::sleep(4 * HEARTBEAT_INTERVAL + Duration::from_secs(5)).await;
+        assert!(
+            idle_start.elapsed() > 4 * HEARTBEAT_INTERVAL,
+            "heartbeat_dead_peer: the idle leg must span more than four full heartbeat windows ({:?}), took {:?}",
+            HEARTBEAT_INTERVAL,
+            idle_start.elapsed()
+        );
+        assert!(
+            pair.local.is_alive() && pair.remote.is_alive(),
+            "heartbeat_dead_peer: an idle session must survive > 4 silent heartbeat windows — the peer's yamux-native pings refresh the inbound-freshness stamp (D-03/D-04 idle survival)"
+        );
+        assert!(
+            pair.local.is_fresh(tokio::time::Instant::now()),
+            "heartbeat_dead_peer: the shared stamp must read FRESH after the idle spell — survival is ping-refreshed liveness, never a false stale read"
+        );
+        pair.abort_all();
+        drop(pair);
+
+        // — death leg (injected 50 ms / 150 ms): silent death is detected
+        //   within the bounded 3-miss window (3 x hb_interval ≈ dead_after),
+        //   the session is poisoned, and every flow thereafter errors
+        //   ConnectionReset (the D-01 chain re-affirmed) —
+        let cfg = session::yamux_config();
+        let timings = SessionConfig {
+            hb_interval: Duration::from_millis(50),
+            dead_after: Duration::from_millis(150),
+            ..SessionConfig::production()
+        };
+        let (listener, addr) = bind().await;
+        let dialed = TcpStream::connect(addr)
+            .await
+            .expect("heartbeat death leg dial");
+        let (accepted, _) = listener.accept().await.expect("heartbeat death leg accept");
+        drop(listener);
+        let (remote_task, inject_tx) =
+            spawn_silent_death_remote("heartbeat_dead_peer", dialed, cfg.clone());
+        let local = Arc::new(
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                session::accept_ready(accepted, cfg, timings),
+            )
+            .await
+            .expect("heartbeat_dead_peer: accept_ready must resolve within 10 s")
+            .expect("heartbeat_dead_peer: accept_ready must complete the control handshake"),
+        );
+        // One live flow: bytes cross the healthy session so the death is the
+        // flow's own observation, not an idle coincidence.
+        let mut flow = local
+            .open_stream()
+            .await
+            .expect("heartbeat_dead_peer: death-leg stream opens");
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            flow.write_all(b"HEARTBEAT-DEATH-LEG|0123456789"),
+        )
+        .await
+        .expect("heartbeat_dead_peer: death-leg bytes cross the live session within 5 s")
+        .expect("heartbeat_dead_peer: death-leg write must not fail");
+
+        let inject_at = tokio::time::Instant::now();
+        inject_tx.send(()).expect("heartbeat death injector fires");
+        // Deadline-poll the poison observable: the 3-miss gate must flip
+        // within 3 hb windows (≈ dead_after) + slack.
+        tokio::time::timeout(
+            3 * timings.hb_interval + Duration::from_secs(2),
+            local.wait_death(),
+        )
+        .await
+        .expect("heartbeat_dead_peer: the 3-miss inbound-freshness gate must declare the silent session dead within 3 windows + slack");
+        assert!(
+            inject_at.elapsed() <= 3 * timings.hb_interval + Duration::from_secs(2),
+            "heartbeat_dead_peer: silent death detected after {:?}, beyond the bounded 3-miss window ({} ms) + slack",
+            inject_at.elapsed(),
+            3 * timings.hb_interval.as_millis(),
+        );
+        assert!(
+            !local.is_alive(),
+            "heartbeat_dead_peer: the poison flag must flip — the session is declared dead (MUX-04 bounded detection)"
+        );
+        // D-01 chain re-affirmed: every flow thereafter errors ConnectionReset —
+        // the parked flow's next poll AND any new open both refuse, never a
+        // graceful Ok(0).
+        let mut buf = [0u8; 64];
+        let observed = tokio::time::timeout(Duration::from_secs(5), flow.read(&mut buf))
+            .await
+            .expect("heartbeat_dead_peer: the dead flow's read must resolve within 5 s");
+        match observed {
+            Ok(0) => panic!(
+                "heartbeat_dead_peer: the flow on a silently dead session saw graceful EOF (Ok(0)) — D-01 requires Err(ConnectionReset), never a graceful close"
+            ),
+            Ok(n) => panic!("heartbeat_dead_peer: the dead flow read {n} unexpected bytes"),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            Err(e) => panic!(
+                "heartbeat_dead_peer: the dead flow must observe ErrorKind::ConnectionReset, got {e:?}"
+            ),
+        }
+        let refused = local.open_stream().await;
+        assert!(
+            matches!(&refused, Err(e) if e.kind() == io::ErrorKind::ConnectionReset),
+            "heartbeat_dead_peer: open_stream on a poisoned session must refuse with ConnectionReset (D-01), got {:?}",
+            refused.map(|_| ())
+        );
+        remote_task.abort();
+        drop(local);
     }
 }
