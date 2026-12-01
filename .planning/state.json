@@ -11,7 +11,7 @@
     {
       "number": "2",
       "name": "Direct Mode (M0)",
-      "status": "in_progress"
+      "status": "complete"
     },
     {
       "number": "3",
@@ -31,8 +31,8 @@
   ],
   "next": {
     "command": "/gsd-progress --next",
-    "label": "Advance to the next step",
-    "reason": "Phase 2 of 5 · executing"
+    "label": "Advance to the next step (plan phase 3)",
+    "reason": "Phase 3 of 5 — needs a plan"
   },
-  "updated_at": "2026-11-30T14:22:10.542Z"
+  "updated_at": "2026-12-01T03:09:21.338Z"
 }

@@ -13,7 +13,7 @@ pullpipe ships as one milestone, v0.1.0, across five sequential phases. Phase 1 
 Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Scaffolding & Toolchain** - Rust skeleton, security-default CLI, and the yamux/snow spike that pins D4 + Noise pattern constants (completed 2026-10-23)
-- [ ] **Phase 2: Direct Mode (M0)** - Transparent local→remote forwarding with T1 half-close, T2 FIN/RST, T3 NODELAY, T5 remote resolution
+- [x] **Phase 2: Direct Mode (M0)** - Transparent local→remote forwarding with T1 half-close, T2 FIN/RST, T3 NODELAY, T5 remote resolution (completed 2026-12-01)
 - [ ] **Phase 3: Multiplexing & Concurrency (M1)** - yamux control+data streams, T4 window flow control, heartbeat/keepalive
 - [ ] **Phase 4: Relay + Pairing + Crypto + Reconnect (M2)** - Keyless relay, XXpsk0/KK encryption, one-time-code pairing, T6 reconnect
 - [ ] **Phase 5: Polish (M3)** - Remote JSONL audit log, service unit templates, static release binaries, regression + chaos net
@@ -129,7 +129,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Scaffolding & Toolchain | 4/4 | Complete    | 2026-10-23 |
-| 2. Direct Mode (M0) | 3/3 | In Progress | - |
+| 2. Direct Mode (M0) | 3/3 | Complete    | 2026-12-01 |
 | 3. Multiplexing & Concurrency (M1) | TBD | Not started | - |
 | 4. Relay + Pairing + Crypto + Reconnect (M2) | TBD | Not started | - |
 | 5. Polish (M3) | TBD | Not started | - |

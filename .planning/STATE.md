@@ -1,19 +1,20 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 02
-current_phase_name: Direct Mode (M0
-status: Verification complete — human_needed (14/15, 1 behavior-unverified → 3-OS CI)
-stopped_at: Phase 02 re-verification complete — human_needed 14/15 (verifier re-run, gates re-run, D-03 leg (b) fixed) — awaiting /gsd-verify-work 02
-last_updated: "2026-11-30T15:24:33.785Z"
-last_activity: 2026-11-30
-state_head: 969eccb8ef8fe8bfcbf8830a77c9d265973d04d7
+current_phase: 3
+current_phase_name: Multiplexing & Concurrency (M1)
+status: planning
+stopped_at: Phase 02 complete, ready to plan Phase 3
+last_updated: "2026-12-01T03:09:21.169Z"
+last_activity: 2026-12-01
+last_activity_desc: Phase 02 complete, transitioned to Phase 3
+state_head: adadbcb67bdc89d4e62fd0aa91e10b8c7654e367
 progress:
   total_phases: 5
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 7
   completed_plans: 7
-last_activity_desc: Phase 02 re-verification complete — human_needed (14/15)
+  percent: 40
 milestone_name: milestone
 ---
 
@@ -29,18 +30,18 @@ See: .planning/PROJECT.md (updated 2026-11-30)
 
 ## Current Position
 
-Phase: 02 (Direct Mode (M0)) — RE-VERIFIED (stale-resume complete)
-Plan: 3 of 3 (no wave work — resumed at phase gates per #4682)
-Status: Verification complete — human_needed (14/15, 1 behavior-unverified → 3-OS CI)
-Last activity: 2026-11-30
+Phase: 3 — Multiplexing & Concurrency (M1)
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-01 — Phase 02 complete, transitioned to Phase 3
 
-Progress: [██░░░░░░░░] 20% · [░░░░░░░░░░░░░░░░░░░░] 7/7 plans
+Progress: [████░░░░░░] 40% · [░░░░░░░░░░░░░░░░░░░░] 7/7 plans
 
 ## Performance Metrics
 
 **Velocity:**
 
-- Total plans completed: 4
+- Total plans completed: 7
 - Average duration: - min
 - Total execution time: 0.0 hours
 
@@ -49,6 +50,7 @@ Progress: [██░░░░░░░░] 20% · [░░░░░░░░░�
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 01 | 4 | - | - |
+| 02 | 3 | - | - |
 
 **Recent Trend:**
 
@@ -123,5 +125,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-11-30T15:22:00Z
-Stopped at: Phase 02 re-verification complete — human_needed 14/15 (verifier re-run, gates re-run, D-03 leg (b) fixed) — awaiting /gsd-verify-work 02
+Stopped at: Phase 02 complete, ready to plan Phase 3
 Resume file: None
