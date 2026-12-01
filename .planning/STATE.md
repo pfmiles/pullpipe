@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 03
 current_phase_name: Multiplexing & Concurrency (M1)
 status: executing
-stopped_at: Completed 03-03-01-PLAN.md
-last_updated: "2026-12-01T12:31:15.883Z"
+stopped_at: Completed 03-03-02-PLAN.md
+last_updated: "2026-12-01T15:55:55.847Z"
 last_activity: 2026-12-01
 last_activity_desc: Phase 03 execution started
-state_head: 81d7060efb22552e539f9efc0e13bb4e272760eb
+state_head: 97b47fc20d694df4e80e7e5d4a38412a1f38a76a
 progress:
   total_phases: 5
   completed_phases: 2
   total_plans: 10
-  completed_plans: 8
+  completed_plans: 9
 milestone_name: milestone
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-11-30)
 ## Current Position
 
 Phase: 03 (Multiplexing & Concurrency (M1)) — EXECUTING
-Plan: 2 of 3
+Plan: 3 of 3
 Status: Ready to execute
 Last activity: 2026-12-01 — Phase 03 execution started
 
@@ -69,6 +69,7 @@ Progress: [████░░░░░░] 40% · [░░░░░░░░░�
 | Phase 02 P02-02 | 3 | 3 tasks | 3 files |
 | Phase 02 P02-03 | 11 min | 2 tasks | 2 files |
 | Phase 03 P03-01 | 2880 | 3 tasks | 9 files |
+| Phase 03 P03-02 | 1020 | 3 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -103,6 +104,10 @@ Recent decisions affecting current work:
 - [Phase 03]: Session registry is event-driven: the local acceptor keeps the ONE durable handle published on the capacity-1 channel (parked send) and wakes on the drive task's death watch — a session death costs exactly one bounded client reset, never a busy poll
 - [Phase 03]: Control stream custody lives in the drive task (KeepControl) for the whole session lifetime — the D-09 handshake channel stays open until teardown
 - [Phase 03]: remote.rs keeps redial_loop's exact signature/bounds by splitting per-stream work into inline setup (resolver seam borrowed, unchanged) + spawned pump task (MUX-03 task-per-stream)
+- [Phase 03]: Interrupted Task-3 WIP absorbed and completed (user-approved recovery): all four fixture shapes kept, two broken semantics root-caused and fixed — Continuation dispatch decision: prior executor work must not be discarded wholesale; evaluate against the plan spec, keep correct shapes, fix broken ones
+- [Phase 03]: Death-fixture health seam: the fixture remote drains inbound streams before the injector fires — window-update traffic is the honest D-05 any-direction liveness signal — Holding streams unread made a healthy raw-yamux remote byte-identical to a corpse at the injected 50 ms cadence, so the heartbeat declared death before the injector; reads replenish credit and keep the local's freshness stamp young until the mem::forget
+- [Phase 03]: t4 cap profile: yamux max_num_streams(3) + 768 KiB connection receive window — the control stream counts against the cap and the >=256 KiB x n invariant needs 768 KiB at n=3 — The plan body's literal max_num_streams(2)/512 KiB could not carry the control stream plus two data streams; no assertion weakened (2 MiB still dwarfs the budget)
+- [Phase 03]: mux_m1 log_capture panics on process-wide tracing subscriber collision — the stray-byte leg's observable-teardown assertion must never silently read an empty capture — A leftover TEMP DEBUG subscriber silently starved the rejection leg's teardown-line assertion; loud collision failures make the regression impossible to miss
 
 ### Pending Todos
 
@@ -128,6 +133,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-01T12:31:15.513Z
-Stopped at: Completed 03-03-01-PLAN.md
+Last session: 2026-12-01T15:55:55.523Z
+Stopped at: Completed 03-03-02-PLAN.md
 Resume file: None

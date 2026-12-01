@@ -79,7 +79,7 @@ Plans:
 
 **Plans**: 03-01, 03-02, 03-03
 - [x] 03-01-PLAN.md
-- [ ] 03-02-PLAN.md
+- [x] 03-02-PLAN.md
 - [ ] 03-03-PLAN.md
 
 ### Phase 4: Relay + Pairing + Crypto + Reconnect (M2)
@@ -133,6 +133,6 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 |-------|----------------|--------|-----------|
 | 1. Scaffolding & Toolchain | 4/4 | Complete    | 2026-10-23 |
 | 2. Direct Mode (M0) | 3/3 | Complete    | 2026-12-01 |
-| 3. Multiplexing & Concurrency (M1) | 1/3 | In Progress | - |
+| 3. Multiplexing & Concurrency (M1) | 2/3 | In Progress | - |
 | 4. Relay + Pairing + Crypto + Reconnect (M2) | TBD | Not started | - |
 | 5. Polish (M3) | TBD | Not started | - |

@@ -18,8 +18,8 @@ Requirements for initial release. Each maps to roadmap phases.
 ### MUX — 复用与流控
 
 - [x] **MUX-01**: 单物理连接多流复用——1 条控制流(会话元数据、心跳、映射表)+ 每条本地 accept 一条数据流;帧具备 `stream_id | data | FIN | RST | window` 最小字段
-- [ ] **MUX-02** *(T4)*: 流级窗口流控+有界缓冲——慢消费者(对端停读)不会导致任何一侧内存无界膨胀
-- [ ] **MUX-03**: 并发 accept 能力——多个客户端同时连接本地监听端口,每流独立转发且彼此隔离
+- [x] **MUX-02** *(T4)*: 流级窗口流控+有界缓冲——慢消费者(对端停读)不会导致任何一侧内存无界膨胀
+- [x] **MUX-03**: 并发 accept 能力——多个客户端同时连接本地监听端口,每流独立转发且彼此隔离
 - [ ] **MUX-04**: 心跳/保活——空闲隧道保持存活并检测对端静默死亡(NAT 静默回收场景)
 
 ### CRYP — 加密与配对
@@ -82,8 +82,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | TRSP-04 | Phase 2 | Complete |
 | TRSP-05 | Phase 2 | Complete |
 | MUX-01 | Phase 3 | Complete |
-| MUX-02 | Phase 3 | Pending |
-| MUX-03 | Phase 3 | Pending |
+| MUX-02 | Phase 3 | Complete |
+| MUX-03 | Phase 3 | Complete |
 | MUX-04 | Phase 3 | Pending |
 | CRYP-01 | Phase 4 | Pending |
 | CRYP-02 | Phase 4 | Pending |
