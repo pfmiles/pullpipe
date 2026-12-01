@@ -405,23 +405,47 @@ mod mux_m1 {
             write_control_hello(&mut control, HelloRole::Remote)
                 .await
                 .expect("valid control hello write");
-            // Drive the connection a bounded number of polls so the hello
-            // frame is flushed BEFORE the stray byte hits the wire.
-            for _ in 0..8 {
+            // Deterministic handshake-completion observation (IN-03): drive
+            // the connection by hand while polling the control stream — the
+            // blind fixed 500 ms sleep this replaces chased the same signal
+            // and raced a slow/loaded machine, where the accept side could
+            // still be mid-handshake when the client vanished and the leg
+            // panicked on a machine irregularity instead of the code defect
+            // it pins. The reply's arrival is the exact proof the handshake
+            // COMPLETED.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let reply = loop {
+                if let Ok(Ok(hello)) = tokio::time::timeout(
+                    Duration::from_millis(10),
+                    read_control_hello(&mut control),
+                )
+                .await
+                {
+                    break hello;
+                }
                 poll_fn(|cx| {
                     let _ = Pin::new(&mut conn).poll_next_inbound(cx);
                     Poll::Ready(())
                 })
                 .await;
-            }
-            stray.write_all(&[0xFF]).expect("stray third byte write");
-            // Silence first: the stray byte parks the peer's frame decoder at
-            // header offset 1 (waiting for the rest of a header that never
-            // comes), so the accept-side handshake completes deterministically
-            // BEFORE the teardown — then vanish. The close at header offset 1
-            // surfaces as a frame error, exactly the drive-task path this leg
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "stray-byte leg: the accept-side handshake reply must land within 10 s"
+                );
+            };
+            assert_eq!(
+                reply,
+                Some(HelloRole::Local),
+                "stray-byte leg: the accept side must reply [1][ROLE_LOCAL] first — the stray byte may only follow a COMPLETED handshake"
+            );
+            // The accept side has provably finished its handshake and the
+            // client -> server byte stream sits at a frame boundary: inject
+            // the stray byte so it parks the peer's frame decoder at header
+            // offset 1 (waiting for the rest of a header that never comes),
+            // then vanish. The close at header offset 1 surfaces as an
+            // UnexpectedEof frame error, exactly the drive-task path this leg
             // pins down.
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            stray.write_all(&[0xFF]).expect("stray third byte write");
             drop(conn);
         });
         let accept_task = tokio::spawn(async move {

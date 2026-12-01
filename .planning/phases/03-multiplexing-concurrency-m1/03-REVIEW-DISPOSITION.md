@@ -21,7 +21,7 @@ findings:
     title: "Duplicated cap-refusal error construction in src/session.rs — two byte-identical message templates to keep in sync"
   - id: IN-03
     severity: info
-    disposition: open
+    disposition: fixed
     title: "Fixed 500 ms sleep in the stray-byte leg is a race against slow CI — a deterministic observation alternative exists"
   - id: IN-04
     severity: info
