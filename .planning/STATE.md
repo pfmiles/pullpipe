@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 03
 current_phase_name: Multiplexing & Concurrency (M1)
-status: executing
-stopped_at: Completed 03-03-02-PLAN.md
-last_updated: "2026-12-01T15:55:55.847Z"
+status: verifying
+stopped_at: Completed 03-03-03-PLAN.md
+last_updated: "2026-12-01T16:34:33.253Z"
 last_activity: 2026-12-01
 last_activity_desc: Phase 03 execution started
-state_head: 97b47fc20d694df4e80e7e5d4a38412a1f38a76a
+state_head: b5ff127a30b964366faca9f91426ca4d1b407bdf
 progress:
   total_phases: 5
   completed_phases: 2
   total_plans: 10
-  completed_plans: 9
+  completed_plans: 10
 milestone_name: milestone
 ---
 
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-11-30)
 
 Phase: 03 (Multiplexing & Concurrency (M1)) — EXECUTING
 Plan: 3 of 3
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-01 — Phase 03 execution started
 
 Progress: [████░░░░░░] 40% · [░░░░░░░░░░░░░░░░░░░░] 7/7 plans
@@ -70,6 +70,7 @@ Progress: [████░░░░░░] 40% · [░░░░░░░░░�
 | Phase 02 P02-03 | 11 min | 2 tasks | 2 files |
 | Phase 03 P03-01 | 2880 | 3 tasks | 9 files |
 | Phase 03 P03-02 | 1020 | 3 tasks | 2 files |
+| Phase 03 P03-03 | 739 | 3 tasks | 1 files |
 
 ## Accumulated Context
 
@@ -108,6 +109,10 @@ Recent decisions affecting current work:
 - [Phase 03]: Death-fixture health seam: the fixture remote drains inbound streams before the injector fires — window-update traffic is the honest D-05 any-direction liveness signal — Holding streams unread made a healthy raw-yamux remote byte-identical to a corpse at the injected 50 ms cadence, so the heartbeat declared death before the injector; reads replenish credit and keep the local's freshness stamp young until the mem::forget
 - [Phase 03]: t4 cap profile: yamux max_num_streams(3) + 768 KiB connection receive window — the control stream counts against the cap and the >=256 KiB x n invariant needs 768 KiB at n=3 — The plan body's literal max_num_streams(2)/512 KiB could not carry the control stream plus two data streams; no assertion weakened (2 MiB still dwarfs the budget)
 - [Phase 03]: mux_m1 log_capture panics on process-wide tracing subscriber collision — the stray-byte leg's observable-teardown assertion must never silently read an empty capture — A leftover TEMP DEBUG subscriber silently starved the rejection leg's teardown-line assertion; loud collision failures make the regression impossible to miss
+- [Phase 03]: D-05 confirmed at execution checkpoint: heartbeat-window threshold, zero accept-time probing (WR-06 criterion) — the user selected d05-heartbeat-window-no-probe; stale_session_never_reaches_client holds the one-way door under machine proof and accept-time probing stays structurally absent
+- [Phase 03]: heartbeat_dead_peer's idle leg runs at the PRODUCTION 15 s cadence: yamux 0.14.1's internal RTT sampler paces PINGs at one per 10 s (rtt.rs PING_INTERVAL + single-in-flight, vendored-source verified), so sub-second heartbeat windows carry zero pings and cannot honestly demonstrate ping-refreshed idle survival — the fast injected 50 ms/150 ms profile is the death-leg/WR-06 profile, production pacing is the idle profile
+- [Phase 03]: The 03-02 corpse injector is now ONE shared helper (spawn_silent_death_remote: control hello, drain-to-health, mem::forget) — session_death_resets_all re-rides it unchanged in structure and stays green, so the three death-class fixtures cannot drift
+- [Phase 03]: src/local.rs needs no tightening: the shipped 03-01 D-05 gate (is_fresh single-atomic read + reset on the stale branch) passed the WR-06 fixture untouched — the plan's only-if-defective edit was not triggered
 
 ### Pending Todos
 
@@ -133,6 +138,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-01T15:55:55.523Z
-Stopped at: Completed 03-03-02-PLAN.md
+Last session: 2026-12-01T16:34:32.862Z
+Stopped at: Completed 03-03-03-PLAN.md
 Resume file: None
