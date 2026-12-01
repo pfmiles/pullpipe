@@ -77,7 +77,7 @@ Plans:
   3. several clients connect concurrently to the listener and every flow forwards independently and in isolation (MUX-03).
   4. an idle tunnel survives NAT silence and a silently dead peer is detected within a bounded time via heartbeat/keepalive (MUX-04).
 
-**Plans**: TBD
+**Plans**: 03-01, 03-02, 03-03
 
 ### Phase 4: Relay + Pairing + Crypto + Reconnect (M2)
 
