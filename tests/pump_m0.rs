@@ -126,34 +126,42 @@ mod pump_m0 {
             assert_eq!(n, 0, "graceful close must read Ok(0) — EOF, not an error");
         }
 
-        // RST leg: the peer sends a marker then half-closes; only after draining
-        // our ack (the Example 6 echo-then-abort ordering — no unread data when the
-        // RST lands) does it force the reset.
+        // RST leg: the peer sends a marker; it then WAITS for our drain-ack to
+        // arrive WITHOUT consuming it (MSG_PEEK), and only then aborts. The
+        // unread ack byte is what forces the abortive reset: an SO_LINGER(0)
+        // close with nothing pending degrades to a graceful FIN on all three
+        // OSes (the 2026-12-01 3-OS CI red disproved the earlier "no unread
+        // data when the RST lands" ordering — fully-drained close ⇒ FIN ⇒ read
+        // Ok(0)). With one byte deliberately left unread, close() discards it
+        // and the stack emits a real RST: deterministic, no cfg branches (D-07).
         {
             let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = std_listener.local_addr().unwrap();
             let peer = std::thread::spawn(move || {
                 let mut conn = std::net::TcpStream::connect(addr).unwrap();
                 conn.write_all(b"rst-marker").unwrap();
-                conn.shutdown(std::net::Shutdown::Write).unwrap();
-                let mut ack = [0u8; 1];
-                conn.read_exact(&mut ack).unwrap(); // both directions drained
+                // Wait until the local drain-ack arrives, WITHOUT consuming it —
+                // MSG_PEEK proves delivery and leaves the byte pending so the
+                // linger-0 close below has unread data to discard (⇒ real RST).
+                let mut probe = [std::mem::MaybeUninit::uninit(); 1];
+                SockRef::from(&conn)
+                    .peek(&mut probe)
+                    .expect("the local drain-ack must arrive before the reset");
                 abrupt_close(conn);
             });
             let (accepted, _) = std_listener.accept().unwrap();
             accepted.set_nonblocking(true).unwrap();
             let mut local = tokio::net::TcpStream::from_std(accepted).unwrap();
 
-            // Drain the marker to EOF first — the RST lands only after the data is
-            // gone, keeping delivery deterministic across the three OSes.
-            let mut buf = Vec::new();
-            tokio::time::timeout(Duration::from_secs(5), local.read_to_end(&mut buf))
+            let mut marker = [0u8; 10]; // b"rst-marker".len()
+            tokio::time::timeout(Duration::from_secs(5), local.read_exact(&mut marker))
                 .await
-                .expect("marker drain must complete within 5 s")
+                .expect("marker read must complete within 5 s")
                 .unwrap();
-            assert_eq!(buf, b"rst-marker");
+            assert_eq!(&marker, b"rst-marker");
 
-            // Confirm the drain to the peer; it then aborts the connection.
+            // Confirm the drain to the peer; it peeks this byte, then aborts
+            // with it still unread.
             local.write_all(b"A").await.unwrap();
 
             // The forced RST surfaces with exactly ErrorKind::ConnectionReset (D-07).
