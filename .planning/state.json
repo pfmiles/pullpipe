@@ -16,7 +16,7 @@
     {
       "number": "3",
       "name": "Multiplexing & Concurrency (M1)",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "4",
@@ -34,5 +34,5 @@
     "label": "Advance to the next step",
     "reason": "Phase 3 of 5 · executing"
   },
-  "updated_at": "2026-12-01T10:15:17.700Z"
+  "updated_at": "2026-12-01T12:30:47.688Z"
 }

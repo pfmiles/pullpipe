@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 3
+current_phase: 03
 current_phase_name: Multiplexing & Concurrency (M1)
 status: executing
-stopped_at: Phase 02 complete, ready to plan Phase 3
-last_updated: "2026-12-01T10:15:17.648Z"
+stopped_at: Completed 03-03-01-PLAN.md
+last_updated: "2026-12-01T12:31:15.883Z"
 last_activity: 2026-12-01
-last_activity_desc: Phase 02 complete, transitioned to Phase 3
-state_head: 6c24240e884dafe5af32f9d263ad11d2088eebad
+last_activity_desc: Phase 03 execution started
+state_head: 81d7060efb22552e539f9efc0e13bb4e272760eb
 progress:
   total_phases: 5
   completed_phases: 2
   total_plans: 10
-  completed_plans: 7
+  completed_plans: 8
 milestone_name: milestone
 ---
 
@@ -25,14 +25,14 @@ See: .planning/PROJECT.md (updated 2026-11-30)
 
 **Core value:** T1–T6 透明性清单是"能转发起就行"与本工具之差的全部所在——TCP 语义完整保真(half-close 逐向传播、FIN/RST 区分、TCP_NODELAY、流级流控、远端解析、断线重连)
 
-**Current focus:** Phase 02 — Direct Mode (M0)
+**Current focus:** Phase 03 — Multiplexing & Concurrency (M1)
 
 ## Current Position
 
-Phase: 3 (Multiplexing & Concurrency (M1)) — READY TO EXECUTE
-Plan: Not started
+Phase: 03 (Multiplexing & Concurrency (M1)) — EXECUTING
+Plan: 2 of 3
 Status: Ready to execute
-Last activity: 2026-12-01 — Phase 02 complete, transitioned to Phase 3
+Last activity: 2026-12-01 — Phase 03 execution started
 
 Progress: [████░░░░░░] 40% · [░░░░░░░░░░░░░░░░░░░░] 7/7 plans
 
@@ -68,6 +68,7 @@ Progress: [████░░░░░░] 40% · [░░░░░░░░░�
 | Phase 02 P02-01 | 12 min | 2 tasks | 9 files |
 | Phase 02 P02-02 | 3 | 3 tasks | 3 files |
 | Phase 02 P02-03 | 11 min | 2 tasks | 2 files |
+| Phase 03 P03-01 | 2880 | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -98,6 +99,10 @@ Recent decisions affecting current work:
 - [Phase 02]: 验证刷新(2026-11-30,stale-resume)— verifier 重跑 post-修复树:14/15 verified,behavior_unverified 1(t2_fin_vs_rst macOS 平台差异,按用户决定留给 3-OS CI,夹具未动、无 cfg 分支),overrides 0;dev-host 链接阻塞消失(8/9 原 PRESENT_BEHAVIOR_UNVERIFIED 升 VERIFIED);CR-01 确认为树内已修(5dfad7b 于 UAT 笔记 5 分钟后落地,parse_str 空主机拒绝 + 锁定测试绿);指纹 v4:sha256:85d1c691…(17 covered)。
 - [Phase 02]: D-03 腿 (b) 修复(2026-11-30,用户批准):RemoteArgs.dial_timeout 加 allow_hyphen_values(true)(969eccb)— `--dial-timeout -1` 现 exit 2 并点名 flag,履行 D-03 锁定契约;cli_surface 5/5 绿。
 - [Phase 02]: 门禁重跑(2026-11-30):security 10/10 closed(threats_open 0,T-2-01 文本已对齐真实链);nyquist partial(2 escalate → D-03 已修,t2 留 CI);ui N/A;code-review 5 项新 advisory 发现(WR-06 就绪池 15s 陈旧连接自毒、WR-07 resolver 无界 await、IN-03 失败双重上报、IN-04 pump 0→0 日志、IN-05 数字简写主机)open 待处置(disposition 5 open / 13)。
+- [Phase 03]: D-06 confirmed at execution checkpoint: pure TCP backpressure (yamux always-on credit windows, zero explicit queues)
+- [Phase 03]: Session registry is event-driven: the local acceptor keeps the ONE durable handle published on the capacity-1 channel (parked send) and wakes on the drive task's death watch — a session death costs exactly one bounded client reset, never a busy poll
+- [Phase 03]: Control stream custody lives in the drive task (KeepControl) for the whole session lifetime — the D-09 handshake channel stays open until teardown
+- [Phase 03]: remote.rs keeps redial_loop's exact signature/bounds by splitting per-stream work into inline setup (resolver seam borrowed, unchanged) + spawned pump task (MUX-03 task-per-stream)
 
 ### Pending Todos
 
@@ -123,6 +128,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-30T15:22:00Z
-Stopped at: Phase 02 complete, ready to plan Phase 3
+Last session: 2026-12-01T12:31:15.513Z
+Stopped at: Completed 03-03-01-PLAN.md
 Resume file: None
