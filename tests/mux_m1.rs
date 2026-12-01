@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::io::{self, Write as _};
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
@@ -22,6 +23,7 @@ use futures::future::poll_fn;
 use socket2::SockRef;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 use yamux::{Connection, Mode};
 
@@ -30,6 +32,7 @@ use pullpipe::hello::{
     CONTROL_HELLO_VERSION, HelloRole, ROLE_LOCAL, read_data_hello, write_control_hello,
     write_data_hello,
 };
+use pullpipe::local::{AcceptKind, feeder, serve, session_acceptor};
 use pullpipe::pump::{CloseReason, configure_tcp, pump};
 use pullpipe::remote::TargetResolver;
 use pullpipe::session::{self, SessionConfig, SessionHandle, SessionStream};
@@ -310,15 +313,22 @@ mod mux_m1 {
                 .write_all(&hello)
                 .await
                 .expect("bad control hello write");
-            // Silence + observe ONLY the teardown: the outer timeout is the
-            // deadline guard (a hung poll must fail the fixture, not hang it).
-            loop {
-                match poll_fn(|cx| Pin::new(&mut conn).poll_next_inbound(cx)).await {
-                    Some(Ok(_stream)) => panic!(
-                        "{name}: the session must never serve a data stream after a bad control hello"
-                    ),
-                    Some(Err(_)) | None => break,
-                }
+            // Silence + observe ONLY the teardown: the first inbound event
+            // after the rejection must be the teardown — never a stream. The
+            // deadline guards a hung poll — the fixture must fail fast, never
+            // hang.
+            let observed = tokio::time::timeout(
+                Duration::from_secs(10),
+                poll_fn(|cx| Pin::new(&mut conn).poll_next_inbound(cx)),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                panic!("{name}: the teardown observation must resolve within 10 s")
+            });
+            if let Some(Ok(_stream)) = observed {
+                panic!(
+                    "{name}: the session must never serve a data stream after a bad control hello"
+                );
             }
         });
         let accept_task = tokio::spawn(async move {
@@ -491,5 +501,321 @@ mod mux_m1 {
         // Rejection leg (c): valid head + stray third byte — NOT credited to
         // the hello chain; the teardown is the drive task's frame path.
         assert_stray_byte_not_credited().await;
+    }
+
+    /// Deterministic per-index payload: a unique token per flow so the MUX-03
+    /// byte-identity assertions are per-client.
+    fn concurrent_payload(i: usize) -> Vec<u8> {
+        let head = format!("CONCURRENT-{i}|MUX-M1|");
+        let mut payload = head.into_bytes();
+        payload.extend(std::iter::repeat_n(b'A' + i as u8, 256));
+        payload
+    }
+
+    /// Deadline-poll helper (direct_m0's wait-for shape, 10 s ceiling).
+    async fn wait_until(counter: &AtomicUsize, min: usize, name: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while counter.load(Ordering::SeqCst) < min {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{name}: deadline expired (10 s) — the signal never reached {min}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// MUX-03 under test (T-3-05): four concurrent clients, each on its own
+    /// socket through the production feeder/session-acceptor/serve harness,
+    /// round-trip DISTINCT payloads byte-identically over exactly ONE physical
+    /// session connection and close Graceful; plus the cap-overflow leg — a
+    /// cap-3 session (control stream + 2 data streams fill the yamux cap)
+    /// through the production serve hit path resets ONLY the third accept
+    /// while the two in-flight flows still complete and the session + serve
+    /// loop survive (RESEARCH Pitfall 3 closed opener-side).
+    #[tokio::test]
+    async fn concurrent_accepts() {
+        // — main leg: the production-shaped harness with 4 concurrent clients —
+        let (l1, l1_addr) = bind().await;
+        let (l2, l2_addr) = bind().await;
+        let (echo, echo_addr) = bind().await;
+        let echo_handle = spawn_echo(echo);
+
+        let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
+        let (session_tx, session_rx) = mpsc::channel::<Arc<SessionHandle>>(1);
+        // capacity 4: the fixture's own client handoff buffer so four truly
+        // concurrent connects are never bounced by the WR-03 overflow arm —
+        // the production serve/bounded-wait semantics are untouched.
+        let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(4);
+
+        let dial_landed = Arc::new(AtomicUsize::new(0));
+        let l2_count = dial_landed.clone();
+        let client_tx2 = client_tx.clone();
+        let feed_l1 = tokio::spawn(feeder(
+            l1,
+            ready_tx.clone(),
+            client_tx,
+            pullpipe::local::classify,
+        ));
+        let feed_l2 = tokio::spawn(feeder(l2, ready_tx, client_tx2, move |_| {
+            l2_count.fetch_add(1, Ordering::SeqCst);
+            AcceptKind::Ready
+        }));
+        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx));
+        let serve_handle = tokio::spawn(serve(
+            client_rx,
+            session_rx,
+            TargetAddr::parse_str(TARGET).expect("fixture target parses"),
+        ));
+
+        // The fixture remote: production establish + the per-stream pipeline;
+        // fixed-rhythm re-dial when the session dies (the direct_m0 L2 shape).
+        let mut fixture_map = HashMap::new();
+        fixture_map.insert(TARGET.to_string(), echo_addr);
+        let (resolver, asked) = FixedResolver::new(fixture_map);
+        let l2_target = TargetAddr::parse_str(&format!("127.0.0.1:{}", l2_addr.port()))
+            .expect("fixture connect parses");
+        let remote_handle = tokio::spawn(async move {
+            loop {
+                if let Ok(sock) =
+                    TcpStream::connect((l2_target.host.as_str(), l2_target.port)).await
+                {
+                    if configure_tcp(&sock).is_err() {
+                        continue;
+                    }
+                    if let Ok(session) = session::establish(
+                        sock,
+                        session::yamux_config(),
+                        SessionConfig::production(),
+                    )
+                    .await
+                    {
+                        serve_data_streams(Arc::new(session), resolver.clone()).await;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+
+        // One physical session dial, then all four clients connect, write, and
+        // read concurrently — the join! interleaves them for real.
+        wait_until(&dial_landed, 1, "concurrent_accepts").await;
+        let run_client = |i: usize| {
+            let payload = concurrent_payload(i);
+            async move {
+                let mut client = TcpStream::connect(l1_addr)
+                    .await
+                    .expect("concurrent client connects to L1");
+                client
+                    .write_all(&payload)
+                    .await
+                    .expect("concurrent client sends its payload");
+                let mut got = vec![0u8; payload.len()];
+                client
+                    .read_exact(&mut got)
+                    .await
+                    .expect("concurrent client reads its echo back");
+                // Flow end: the client's own shutdown(WR) propagates FIN through
+                // the whole pump chain (T1) and the partner EOF closes the read
+                // side — the observable Graceful close.
+                client
+                    .shutdown()
+                    .await
+                    .expect("concurrent client shutdown(WR)");
+                let mut one = [0u8; 1];
+                let n = client
+                    .read(&mut one)
+                    .await
+                    .expect("concurrent client reads past its echo");
+                assert_eq!(
+                    n, 0,
+                    "concurrent_accepts: flow {i} must close Graceful — Ok(0) right after its byte-identical echo, never a reset"
+                );
+                got
+            }
+        };
+        let (g0, g1, g2, g3) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(run_client(0), run_client(1), run_client(2), run_client(3))
+        })
+        .await
+        .expect("all four concurrent flows must complete within 20 s");
+        assert_eq!(
+            g0,
+            concurrent_payload(0),
+            "concurrent_accepts: flow 0 must round-trip byte-identically"
+        );
+        assert_eq!(
+            g1,
+            concurrent_payload(1),
+            "concurrent_accepts: flow 1 must round-trip byte-identically"
+        );
+        assert_eq!(
+            g2,
+            concurrent_payload(2),
+            "concurrent_accepts: flow 2 must round-trip byte-identically"
+        );
+        assert_eq!(
+            g3,
+            concurrent_payload(3),
+            "concurrent_accepts: flow 3 must round-trip byte-identically"
+        );
+        assert_eq!(
+            dial_landed.load(Ordering::SeqCst),
+            1,
+            "concurrent_accepts: exactly ONE physical session connection carries all four flows (MUX-01)"
+        );
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            4,
+            "concurrent_accepts: one remote-side resolution per flow"
+        );
+        assert!(
+            !serve_handle.is_finished(),
+            "concurrent_accepts: the serve loop survives four concurrent flows"
+        );
+
+        for handle in [
+            feed_l1,
+            feed_l2,
+            acceptor,
+            serve_handle,
+            remote_handle,
+            echo_handle,
+        ] {
+            handle.abort();
+        }
+
+        // — overflow leg: a cap-3 session pair through the PRODUCTION serve hit
+        //   path. yamux counts EVERY open stream against the cap (the control
+        //   stream included — connection.rs `streams.len() >= max_num_streams`),
+        //   so cap 3 = control + 2 data streams; the 768 KiB connection
+        //   receive-window override honors the >= 256 KiB x 3 invariant. The
+        //   THIRD accept is reset while the two in-flight flows complete and
+        //   the session + serve loop survive (Pitfall 3 closed opener-side;
+        //   the plan's "2-stream-cap" factory reads cap-3 once the control
+        //   stream's slot is counted).
+        let mut cap3 = session::yamux_config();
+        cap3.set_max_num_streams(3);
+        cap3.set_max_connection_receive_window(Some(768 * 1024));
+        // The session-level data cap (2) rides the injectable SessionConfig;
+        // the yamux cap (3) keeps exactly one slot for the control stream —
+        // the opener-side gate refuses BEFORE poll_new_outbound because yamux
+        // converts an outbound overshoot into a connection cleanup.
+        let timings3 = SessionConfig {
+            max_data_streams: 2,
+            ..SessionConfig::production()
+        };
+        let pair = session_pair(cap3, timings3, "concurrent_accepts overflow").await;
+        let (l3, l3_addr) = bind().await;
+        let (echo2, echo2_addr) = bind().await;
+        let echo2_handle = spawn_echo(echo2);
+        let mut map2 = HashMap::new();
+        map2.insert(TARGET.to_string(), echo2_addr);
+        let (resolver2, asked2) = FixedResolver::new(map2);
+        let server2 = tokio::spawn(serve_data_streams(pair.remote.clone(), resolver2));
+
+        let (client_tx3, client_rx3) = mpsc::channel::<(TcpStream, SocketAddr)>(3);
+        let (session_tx3, session_rx3) = mpsc::channel::<Arc<SessionHandle>>(3);
+        let serve2 = tokio::spawn(serve(
+            client_rx3,
+            session_rx3,
+            TargetAddr::parse_str(TARGET).expect("fixture target parses"),
+        ));
+
+        // Three real client pairs; the sequential seeds keep the bounded
+        // channels deterministic (no WR-03 resets, no ordering ambiguity).
+        let raw_pair = || async {
+            let client = TcpStream::connect(l3_addr)
+                .await
+                .expect("overflow client connects");
+            let (accepted, peer) = l3.accept().await.expect("overflow client accepted");
+            (client, accepted, peer)
+        };
+        let (c1, s1, p1) = raw_pair().await;
+        let (c2, s2, p2) = raw_pair().await;
+        let (c3, s3, p3) = raw_pair().await;
+        for (sock, peer, _idx) in [
+            (s1, p1, "overflow client 1"),
+            (s2, p2, "overflow client 2"),
+            (s3, p3, "overflow client 3"),
+        ] {
+            let _ = _idx;
+            session_tx3
+                .send(pair.local.clone())
+                .await
+                .expect("overflow session seed");
+            client_tx3
+                .send((sock, peer))
+                .await
+                .expect("overflow client seed");
+        }
+
+        // The two in-flight flows complete byte-identically on the session…
+        let roundtrip = |mut client: TcpStream, payload: Vec<u8>| async move {
+            client
+                .write_all(&payload)
+                .await
+                .expect("overflow flow client writes");
+            let mut got = vec![0u8; payload.len()];
+            client
+                .read_exact(&mut got)
+                .await
+                .expect("overflow flow client reads its echo");
+            got
+        };
+        let pa = concurrent_payload(4);
+        let pb = concurrent_payload(5);
+        let (ra, rb) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(roundtrip(c1, pa.clone()), roundtrip(c2, pb.clone()))
+        })
+        .await
+        .expect("the two in-flight overflow flows must complete within 15 s");
+        assert_eq!(
+            ra, pa,
+            "concurrent_accepts overflow: in-flight flow A completes byte-identically"
+        );
+        assert_eq!(
+            rb, pb,
+            "concurrent_accepts overflow: in-flight flow B completes byte-identically"
+        );
+
+        // …while the THIRD accept reads a real reset (the WR-06 read shape):
+        // nothing may flow, and graceful Ok(0) would re-open the D-02 failure.
+        let mut c3 = c3;
+        let mut buf = [0u8; 128];
+        match tokio::time::timeout(Duration::from_secs(8), c3.read(&mut buf)).await {
+            Ok(Ok(0)) => panic!(
+                "concurrent_accepts overflow: the third accept ended gracefully (Ok(0)) — the cap overflow must RESET the excess accept, never close it"
+            ),
+            Ok(Ok(n)) => panic!(
+                "concurrent_accepts overflow: the third accept received {n} unexpected bytes — nothing may flow"
+            ),
+            Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            Ok(Err(e)) => panic!(
+                "concurrent_accepts overflow: the third accept must observe ErrorKind::ConnectionReset, got {e:?}"
+            ),
+            Err(_) => panic!(
+                "concurrent_accepts overflow: the third accept read never resolved within 8 s — the cap gate never fired"
+            ),
+        }
+
+        // The session and the production serve loop both survive the flood.
+        assert!(
+            pair.local.is_alive() && pair.remote.is_alive(),
+            "concurrent_accepts overflow: the session drive tasks must survive the overflow"
+        );
+        assert!(
+            !serve2.is_finished(),
+            "concurrent_accepts overflow: the serve loop must survive the overflow"
+        );
+        assert_eq!(
+            asked2.lock().unwrap().len(),
+            2,
+            "concurrent_accepts overflow: the two surviving flows resolve once each — the third accept never reached the remote"
+        );
+
+        for handle in [server2, serve2, echo2_handle] {
+            handle.abort();
+        }
+        pair.abort_all();
     }
 }

@@ -40,9 +40,10 @@ pub const SESSION_DEAD_AFTER: Duration = Duration::from_secs(45);
 /// ≥ 256 KiB × 16 invariant — see `yamux_config`).
 pub const MAX_NUM_STREAMS: usize = 16;
 
-/// Injectable timings (RESEARCH Pattern 4): every clock the session layer
-/// consults is a `SessionConfig` field so the WR-06 stale-gate and
-/// silent-death fixtures run in milliseconds, never 45 s of real sleeping.
+/// Injectables (RESEARCH Pattern 4): every clock AND the MUX-03 stream cap the
+/// session layer consults is a `SessionConfig` field so the WR-06 stale-gate
+/// and silent-death / cap-overflow fixtures run in milliseconds or at a small
+/// cap, never 45 s of real sleeping or 15 open streams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionConfig {
     /// The ping-tick cadence (production: `HEARTBEAT_INTERVAL`, 15 s).
@@ -55,16 +56,26 @@ pub struct SessionConfig {
     /// The fixed redial rhythm (production: `remote::REDIAL_INTERVAL`, 2 s) —
     /// carried so the whole timing membrane is injectable in one struct.
     pub redial_interval: Duration,
+    /// The opener-side data-stream ceiling (MUX-03): the production
+    /// `yamux_config()` reserves `MAX_NUM_STREAMS` (16) slots and the control
+    /// stream takes exactly one, so production cedes 15 concurrent data
+    /// streams. Callers with a custom yamux Config MUST keep its
+    /// `max_num_streams` strictly above this value (one slot for the control
+    /// stream) — the gate below keeps `poll_new_outbound` from ever seeing
+    /// `TooManyStreams`, which yamux converts into a connection cleanup.
+    pub max_data_streams: usize,
 }
 
 impl SessionConfig {
-    /// The production membrane: 15 s / 45 s / 1 s / 2 s (D-02/D-03/D-05).
+    /// The production membrane: 15 s / 45 s / 1 s / 2 s (D-02/D-03/D-05) and
+    /// 15 data streams on the 16-slot yamux config (MUX-03, D-06/D-08).
     pub fn production() -> Self {
         Self {
             hb_interval: HEARTBEAT_INTERVAL,
             dead_after: SESSION_DEAD_AFTER,
             ready_wait: crate::local::READY_WAIT,
             redial_interval: crate::remote::REDIAL_INTERVAL,
+            max_data_streams: MAX_NUM_STREAMS - 1,
         }
     }
 }
@@ -189,6 +200,7 @@ pub struct SessionHandle {
     last_activity: Arc<AtomicU64>,
     live_streams: Arc<AtomicUsize>,
     dead_after: Duration,
+    data_cap: usize,
     open_cmd_tx: mpsc::UnboundedSender<DriveCmd>,
     streams_rx: tokio::sync::Mutex<mpsc::Receiver<Stream>>,
     drive: Option<tokio::task::JoinHandle<()>>,
@@ -221,23 +233,35 @@ impl SessionHandle {
     }
 
     /// The live outbound-stream count — the opener-side cap accounting the
-    /// 03-02 overflow fixture consumes against `yamux_config().max_num_streams`.
+    /// 03-02 overflow fixture consumes against the session's data cap.
     pub fn live_streams(&self) -> usize {
         self.live_streams.load(Ordering::Relaxed)
     }
 
+    /// The opener-side data-stream ceiling this session enforces (the
+    /// configured `SessionConfig::max_data_streams` — production: 15, one
+    /// stream short of the 16-slot yamux config so the control stream
+    /// keeps its slot).
+    pub fn max_data_streams(&self) -> usize {
+        self.data_cap
+    }
+
     /// Open a data stream on the session (D-08, local side), bounded by the
     /// serialized drive-task cap check: overflow fails fast here and resets
-    /// only this accept — the session survives (RESEARCH Pitfall 3).
+    /// only this accept — the session survives (RESEARCH Pitfall 3). The gate
+    /// refuses BEFORE `poll_new_outbound` because yamux converts an outbound
+    /// `TooManyStreams` into a full connection cleanup (session death), which
+    /// is precisely the self-DoS this cap exists to prevent.
     pub async fn open_stream(&self) -> io::Result<SessionStream> {
         if !self.is_alive() {
             return Err(session_lost("open_stream"));
         }
-        if self.live_streams() >= MAX_NUM_STREAMS {
+        if self.live_streams() >= self.data_cap {
             return Err(io::Error::new(
                 io::ErrorKind::ConnectionReset,
                 format!(
-                    "stream cap reached ({MAX_NUM_STREAMS}) — resetting this accept (MUX-03 fail-fast)"
+                    "stream cap reached ({}) — resetting this accept (MUX-03 fail-fast)",
+                    self.data_cap
                 ),
             ));
         }
@@ -280,9 +304,12 @@ impl SessionHandle {
 
 /// D-01 triage adapter (RESEARCH Pattern 2): tokio AsyncRead/AsyncWrite over a
 /// compat-wrapped yamux stream. Every poll consults the session poison flag
-/// and `is_closed()` FIRST and surfaces `Err(ConnectionReset)` — a dead session
-/// can never look like a graceful EOF to the pump. A peer FIN still reads
-/// `Ok(0)` so T1 half-close survives; dropping the adapter without
+/// FIRST and surfaces `Err(ConnectionReset)` — a dead session can never look
+/// like a graceful EOF to the pump. A peer RST (`is_closed()` reached before
+/// this half ever FIN'd) is triaged the same way — but once OUR `poll_shutdown`
+/// sent the FIN, `Closed` is the graceful double-FIN completion, so reads
+/// delegate to yamux's drain-then-EOF and finish as `Ok(0)` (T1). A peer FIN
+/// still reads `Ok(0)` so T1 half-close survives; dropping the adapter without
 /// `poll_close` makes yamux emit a real RST frame.
 pub struct SessionStream {
     inner: Compat<Stream>,
@@ -291,6 +318,12 @@ pub struct SessionStream {
     /// guard releases the opener-side cap slot. `None` = inbound registry
     /// stream (uncounted).
     open_count: Option<Arc<AtomicUsize>>,
+    /// Set the moment our poll_shutdown ran (orderly FIN ahead): from then on
+    /// `is_closed()` cannot prove a peer RST — the graceful double-FIN also
+    /// ends in `Closed` — so the read triage must let yamux drain to EOF.
+    /// This is RESEARCH A1's "adjust adapter logic only" correction, pinned
+    /// here by the mux_m1 swap-under fidelity fixtures.
+    fin_sent: bool,
 }
 
 impl SessionStream {
@@ -303,6 +336,7 @@ impl SessionStream {
             inner,
             alive,
             open_count,
+            fin_sent: false,
         }
     }
 }
@@ -332,7 +366,14 @@ impl AsyncRead for SessionStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        if !self.alive.load(Ordering::Relaxed) || self.inner.get_ref().is_closed() {
+        if !self.alive.load(Ordering::Relaxed) {
+            return Poll::Ready(Err(session_lost("read")));
+        }
+        // T2 triage: a stream that reached Closed before THIS half ever sent
+        // its FIN can only be a peer RST — yamux's drain-then-EOF must never
+        // mask it. After our own FIN, Closed is the graceful double-FIN
+        // completion and reads delegate to yamux's drain to Ok(0) (T1).
+        if self.inner.get_ref().is_closed() && !self.fin_sent {
             return Poll::Ready(Err(session_lost("read")));
         }
         Pin::new(&mut self.inner).poll_read(cx, buf)
@@ -362,23 +403,28 @@ impl AsyncWrite for SessionStream {
         // The orderly teardown direction: tokio shutdown → compat → yamux
         // poll_close → FIN (the T1 chain). No triage here — an error already
         // surfaced on read/write and the pump's error branch owns the reset.
+        // Record that OUR FIN went out: from here on a Closed stream is the
+        // graceful completion, not a provable peer RST (see poll_read).
+        self.fin_sent = true;
         Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
 /// The bootstrap of a session's shared state: liveness flag + death watch,
-/// the shared activity stamp, and the opener-side stream counter.
+/// the shared activity stamp, the opener-side stream counter, and the
+/// MUX-03 data-stream ceiling both the handle and the drive task gate on.
 struct SessionShared {
     alive: Arc<AtomicBool>,
     alive_tx: watch::Sender<bool>,
     alive_rx: watch::Receiver<bool>,
     last_activity: Arc<AtomicU64>,
     live_streams: Arc<AtomicUsize>,
+    data_cap: usize,
 }
 
 /// Build the session liveness state shared by the drive task, the handle, and
 /// every stream adapter.
-fn shared_state() -> SessionShared {
+fn shared_state(data_cap: usize) -> SessionShared {
     let alive = Arc::new(AtomicBool::new(true));
     let (alive_tx, alive_rx) = watch::channel(true);
     let last_activity = Arc::new(AtomicU64::new(stamp_now()));
@@ -389,6 +435,7 @@ fn shared_state() -> SessionShared {
         alive_rx,
         last_activity,
         live_streams,
+        data_cap,
     }
 }
 
@@ -422,6 +469,7 @@ async fn drive_task(
     alive_tx: watch::Sender<bool>,
     last_activity: Arc<AtomicU64>,
     live_streams: Arc<AtomicUsize>,
+    data_cap: usize,
     timings: SessionConfig,
 ) {
     let counting = CountingIo {
@@ -497,14 +545,19 @@ async fn drive_task(
             Some(cmd) = cmd_rx.recv() => {
                 match cmd {
                     DriveCmd::Open(reply, counted) => {
-                        if counted && live_streams.load(Ordering::Relaxed) >= MAX_NUM_STREAMS {
+                        if counted && live_streams.load(Ordering::Relaxed) >= data_cap {
                             // The serialized opener-side cap (Pitfall 3): the
-                            // inbound side never sees the overflow, so the
-                            // protocol-error connection kill stays unreachable.
+                            // refusal happens HERE, before poll_new_outbound —
+                            // yamux answers an outbound overshoot with
+                            // TooManyStreams and converts that into a full
+                            // connection cleanup, so the inbound side must
+                            // never see the overflow and poll_new_outbound
+                            // must never see the cap (session kill stays
+                            // unreachable, T-3-05).
                             let _ = reply.send(Err(io::Error::new(
                                 io::ErrorKind::ConnectionReset,
                                 format!(
-                                    "stream cap reached ({MAX_NUM_STREAMS}) — resetting this accept (MUX-03 fail-fast)"
+                                    "stream cap reached ({data_cap}) — resetting this accept (MUX-03 fail-fast)"
                                 ),
                             )));
                         } else {
@@ -516,6 +569,10 @@ async fn drive_task(
                                     let _ = reply.send(Ok(stream));
                                 }
                                 Err(e) => {
+                                    // A genuine yamux-side open failure (a
+                                    // dying connection, not the cap): reply
+                                    // with the cause — the drive's next
+                                    // inbound poll declares the death.
                                     let _ = reply.send(Err(io::Error::new(
                                         io::ErrorKind::ConnectionReset,
                                         format!("outbound stream open failed: {e}"),
@@ -551,7 +608,8 @@ pub async fn accept_ready(
         alive_rx,
         last_activity,
         live_streams,
-    } = shared_state();
+        data_cap,
+    } = shared_state(timings.max_data_streams);
     let (streams_tx, mut streams_rx) = mpsc::channel::<Stream>(MAX_NUM_STREAMS);
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<DriveCmd>();
     let drive = tokio::spawn(drive_task(
@@ -564,6 +622,7 @@ pub async fn accept_ready(
         alive_tx,
         last_activity.clone(),
         live_streams.clone(),
+        data_cap,
         timings,
     ));
     // D-09: the remote opens stream id 1 before anything else — the first
@@ -624,6 +683,7 @@ pub async fn accept_ready(
         last_activity,
         live_streams,
         dead_after: timings.dead_after,
+        data_cap,
         open_cmd_tx: cmd_tx,
         streams_rx: tokio::sync::Mutex::new(streams_rx),
         drive: Some(drive),
@@ -646,7 +706,8 @@ pub async fn establish(
         alive_rx,
         last_activity,
         live_streams,
-    } = shared_state();
+        data_cap,
+    } = shared_state(timings.max_data_streams);
     let (streams_tx, streams_rx) = mpsc::channel::<Stream>(MAX_NUM_STREAMS);
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<DriveCmd>();
     let drive = tokio::spawn(drive_task(
@@ -659,6 +720,7 @@ pub async fn establish(
         alive_tx,
         last_activity.clone(),
         live_streams.clone(),
+        data_cap,
         timings,
     ));
     let (reply_tx, reply_rx) = oneshot::channel();
@@ -730,6 +792,7 @@ pub async fn establish(
         last_activity,
         live_streams,
         dead_after: timings.dead_after,
+        data_cap,
         open_cmd_tx: cmd_tx,
         streams_rx: tokio::sync::Mutex::new(streams_rx),
         drive: Some(drive),

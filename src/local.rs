@@ -173,6 +173,16 @@ pub async fn serve(
                     );
                     continue;
                 }
+                // The opener-side cap gate, BEFORE `open_stream` (Pitfall 3):
+                // yamux's `max_num_streams` counts EVERY open stream — the control stream included — and treats an outbound overshoot as a full connection cleanup, so an over-cap accept is refused right here against the session's own configured data ceiling (production 15) with ONE INFO line naming the cap; the session and all in-flight flows survive.
+                if session.live_streams() >= session.max_data_streams() {
+                    reset(&sock);
+                    tracing::info!(
+                        "flow {peer} -> {target} rejected: session stream cap {} reached",
+                        session.max_data_streams()
+                    );
+                    continue;
+                }
                 let mut stream = match session.open_stream().await {
                     Ok(stream) => stream,
                     Err(e) => {
