@@ -7,7 +7,7 @@
 //! Windows-safe by construction (Pitfall 6): deadline-guarded waits, one bounded
 //! std closure thread, no shell assumptions, no cfg branches (D-07).
 
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Write};
 use std::time::Duration;
 
 use socket2::SockRef;
