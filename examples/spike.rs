@@ -3,9 +3,10 @@
 //! Every `#[test]` in this file is recorded evidence pinning decision D4 and the
 //! Noise pattern constants BEFORE Phase 3 (mux) and Phase 4 (crypto) commit to
 //! them. The tests run in-process under `cargo test --all-targets` on all three
-//! CI OSes and double as OPS-03 cross-platform build evidence. All spike crates
-//! are dev-dependencies only (D-08), so the release binary never links
-//! yamux/snow/tokio-util/futures — machine-proven by `spike_deps_are_dev_only`.
+//! CI OSes and double as OPS-03 cross-platform build evidence. The M1 promotion
+//! (plan 03-01, task 1) moved yamux/futures/tokio-util dev→main at the unchanged
+//! spike pins; snow stays dev-only so the release binary never links Phase-4
+//! crypto early — the D-08 discipline machine-proven by `spike_deps_are_dev_only`.
 //!
 //! yamux idioms (source-verified against yamux v0.14.1 — RESEARCH.md Pattern 6):
 //! - ONE task per `Connection` drives `poll_next_inbound` in a loop until EOF;
@@ -235,9 +236,11 @@ async fn spike_yamux_reset_writezero() {
     );
 }
 
-/// D-08 as a machine-checked manifest invariant: yamux/snow/tokio-util live
-/// under [dev-dependencies] only (futures too — the spike's poll_fn facade), so
-/// `cargo build --release` can never link the mux/crypto into the shipped binary.
+/// D-08 as a machine-checked manifest invariant across the M1 promotion: the
+/// spike-validated transport pins (yamux/futures/tokio-util) are main
+/// dependencies at the IDENTICAL `=x.y.z` pins — version churn is forbidden —
+/// and snow stays [dev-dependencies]-only, so the release binary can never
+/// link Phase-4 crypto without a second, equally deliberate promotion.
 #[test]
 fn spike_deps_are_dev_only() {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
@@ -248,23 +251,46 @@ fn spike_deps_are_dev_only() {
         .get("dependencies")
         .and_then(toml::Value::as_table)
         .expect("[dependencies] table present");
-    for name in ["yamux", "snow", "tokio-util"] {
+    // The M1 promotion (03-01, task 1): the three spike-validated transport
+    // pins are main dependencies now, promoted at the exact versions already
+    // proven and already in Cargo.lock — zero churn.
+    for (name, pin) in [
+        ("yamux", "=0.14.1"),
+        ("futures", "=0.3.34"),
+        ("tokio-util", "=0.7.20"),
+    ] {
+        let entry = deps.get(name).unwrap_or_else(|| {
+            panic!("{name} must be promoted into [dependencies] (D-08 M1 promotion)")
+        });
+        let claimed = match entry {
+            toml::Value::String(s) => s.as_str(),
+            toml::Value::Table(t) => t.get("version").and_then(toml::Value::as_str).unwrap_or(""),
+            other => panic!("unexpected manifest shape for {name}: {other:?}"),
+        };
         assert!(
-            !deps.contains_key(name),
-            "{name} leaked into [dependencies]; D-08 keeps it dev-only"
+            claimed.contains(pin),
+            "{name} promotion drifted from its spike-validated pin {pin}"
         );
     }
+    assert!(
+        !deps.contains_key("snow"),
+        "snow leaked into [dependencies]; D-08 keeps the Phase-4 crypto dev-only"
+    );
 
     let dev = doc
         .get("dev-dependencies")
         .and_then(toml::Value::as_table)
         .expect("[dev-dependencies] table present");
-    for name in ["yamux", "snow", "tokio-util", "futures"] {
+    for name in ["yamux", "futures", "tokio-util"] {
         assert!(
-            dev.contains_key(name),
-            "{name} must be pinned in [dev-dependencies]"
+            !dev.contains_key(name),
+            "{name} must leave [dev-dependencies] after the M1 promotion (one home per pin)"
         );
     }
+    assert!(
+        dev.contains_key("snow"),
+        "snow must be pinned in [dev-dependencies]"
+    );
 }
 
 // ─────────────────────────── snow 0.10.0 half ────────────────────────────

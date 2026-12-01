@@ -1,16 +1,17 @@
-//! TRSP-01 + BLOCKER-1 in-process dual-role harness (direct_m0). One process runs
-//! the production local role (L1 listener with the REAL production classifier), a
-//! fixture-only L2 ready-feeder listener (always-Ready closure — Pattern 4: in a
-//! single-host process the production peer-IP classifier cannot distinguish the
-//! remote's own loopback ready dial), and an echo target E, plus the injected
-//! recording resolver seam (D-09) — no spawn of the binary. Windows-safe by
-//! construction (Pitfall 6): ephemeral 127.0.0.1 binds, bounded deadline polling,
-//! no shell assumptions, abort-based cleanup.
+//! TRSP-01 + BLOCKER-1 in-process dual-role harness (direct_m0), re-plumbed at
+//! the M1 seams: one process runs the production local role (L1 listener with
+//! the REAL production classifier), a fixture-only L2 ready-feeder listener
+//! (always-Ready closure — Pattern 4: in a single-host process the production
+//! peer-IP classifier cannot distinguish the remote's own loopback session
+//! dial), the production session-acceptor glue, and an echo target E, plus the
+//! injected recording resolver seam (D-09) — no spawn of the binary.
+//! Windows-safe by construction (Pitfall 6): ephemeral 127.0.0.1 binds,
+//! bounded deadline polling, no shell assumptions, abort-based cleanup.
 
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,8 +20,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
 use pullpipe::cli::TargetAddr;
-use pullpipe::local::{AcceptKind, feeder, serve};
+use pullpipe::local::{AcceptKind, feeder, serve, session_acceptor};
 use pullpipe::remote::{TargetResolver, redial_loop};
+use pullpipe::session::SessionHandle;
 
 mod direct_m0 {
     use super::*;
@@ -114,10 +116,11 @@ mod direct_m0 {
         })
     }
 
-    /// The shared in-process wiring: L1 (production classifier) → client handoff
-    /// channel → serve's bounded-wait take of the pooled ready connection → hello
-    /// → injected remote resolve → echo target → byte-identical echo. Returns the
-    /// echoed bytes; echoes of half-sized payloads are rejected at cargo-test time.
+    /// The shared in-process wiring at M1 seams: L1 (production classifier) →
+    /// client handoff channel → serve's D-05 session take → open data stream →
+    /// M1 data hello → injected remote resolve → echo target → byte-identical
+    /// echo over ONE durable yamux connection. Returns the echoed bytes; echoes
+    /// of half-sized payloads are rejected at cargo-test time.
     async fn run_echo_flow() -> Vec<u8> {
         let (l1, l1_addr) = bind().await;
         let (l2, l2_addr) = bind().await;
@@ -125,14 +128,16 @@ mod direct_m0 {
         let echo_handle = spawn_echo(echo);
 
         let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
+        let (session_tx, session_rx) = mpsc::channel::<Arc<SessionHandle>>(1);
         let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
 
         // L1's feeder gets the PRODUCTION classifier so every in-process client
         // rides the real Client branch. L2's feeder gets an always-Ready closure
-        // that also flags readiness (the production classifier would classify the
-        // remote's own loopback ready dial as Client — Pattern 4's L2 workaround).
-        let ready_landed = Arc::new(AtomicBool::new(false));
-        let l2_flag = ready_landed.clone();
+        // that also counts the dial landing (the session-established signal —
+        // the production classifier would classify the remote's own loopback
+        // session dial as Client, Pattern 4's L2 workaround).
+        let dial_landed = Arc::new(AtomicUsize::new(0));
+        let l2_count = dial_landed.clone();
         let client_tx2 = client_tx.clone();
         let feed_l1 = tokio::spawn(feeder(
             l1,
@@ -141,13 +146,17 @@ mod direct_m0 {
             pullpipe::local::classify,
         ));
         let feed_l2 = tokio::spawn(feeder(l2, ready_tx, client_tx2, move |_| {
-            l2_flag.store(true, Ordering::SeqCst);
+            l2_count.fetch_add(1, Ordering::SeqCst);
             AcceptKind::Ready
         }));
 
+        // The production session-acceptor glue upgrades each landed dial into a
+        // durable session (production accept_ready path); serve hands clients
+        // handles from the registry.
+        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx));
         let serve_handle = tokio::spawn(serve(
             client_rx,
-            ready_rx,
+            session_rx,
             TargetAddr::parse_str(TARGET).expect("fixture target parses"),
         ));
 
@@ -162,17 +171,10 @@ mod direct_m0 {
             redial_loop(remote_connect, None, &resolver).await;
         });
 
-        // Bounded deadline polling for the remote's first ready dial landing on L2
-        // (security_policy.rs:117-148 shape): only then does the client arm, so the
-        // D-02 bounded window is not what this test exercises.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while !ready_landed.load(Ordering::SeqCst) {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "remote ready dial never landed on L2 within 10 s"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        // Bounded deadline polling for the remote's first session dial landing
+        // on L2 (security_policy.rs:117-148 shape): only then does the client
+        // arm, so the D-02 bounded window is not what this test exercises.
+        wait_for_session_established(&dial_landed, 1, "echo_pipe").await;
 
         // A real loopback client connects to L1 and round-trips the payload.
         let mut client = TcpStream::connect(l1_addr)
@@ -189,17 +191,25 @@ mod direct_m0 {
         .expect("echo round-trip io must not fail");
 
         // Cleanup: abort all background tasks so the test cannot hang.
-        for handle in [feed_l1, feed_l2, serve_handle, redial_handle, echo_handle] {
+        for handle in [
+            feed_l1,
+            feed_l2,
+            acceptor,
+            serve_handle,
+            redial_handle,
+            echo_handle,
+        ] {
             handle.abort();
         }
         echoed
     }
 
-    /// TRSP-01: one end-to-end flow through every Phase-2 layer — the production
-    /// classifier's Client branch (L1 feeder) → client handoff channel → serve's
-    /// bounded-wait take of the pooled ready connection → versioned hello →
-    /// injected remote resolve → target dial → pump — proven by a byte-identical
-    /// echo of a distinctive prefix/suffix payload.
+    /// TRSP-01: one end-to-end flow through every layer over ONE durable yamux
+    /// connection — the production classifier's Client branch (L1 feeder) →
+    /// client handoff channel → serve's freshness-tested session take → data
+    /// stream open → M1 data hello → injected remote resolve → target dial →
+    /// pump over the stream adapter — proven by a byte-identical echo of a
+    /// distinctive prefix/suffix payload.
     #[tokio::test]
     async fn echo_pipe() {
         let echoed = run_echo_flow().await;
@@ -238,33 +248,31 @@ mod direct_m0 {
         );
     }
 
-    /// Bounded wait-for-ready poll (tests/security_policy.rs:117-148 shape):
-    /// spins on the L2 accept counter until at least `min` ready dials have
-    /// landed, panicking with `name` on a 10 s deadline expiry (≫ REDIAL_INTERVAL
-    /// 2000 ms + READY_WAIT 1000 ms — a correct implementation always refills
-    /// inside it). Mandatory timing, not cosmetic: flow 1 consumes the capacity-1
-    /// pool slot, the redial loop sleeps REDIAL_INTERVAL before re-dialing into
-    /// L2, and D-02's bounded wait resets a connect arriving in that gap after
-    /// READY_WAIT (1000 ms < 2000 ms) — an immediate second connect would be
-    /// reset even on a CORRECT implementation.
-    async fn wait_for_ready_count(ready_count: &AtomicUsize, min: usize, name: &str) {
+    /// Bounded wait-for-session poll (tests/security_policy.rs:117-148 shape):
+    /// spins on the L2 accept counter until at least `min` physical session
+    /// dials have landed, panicking with `name` on a 10 s deadline expiry —
+    /// mandatory timing, not cosmetic: the session handshake and the pool
+    /// publish finish well inside READY_WAIT after the accept, so a correct
+    /// implementation always satisfies this before the first client arms.
+    async fn wait_for_session_established(signal: &AtomicUsize, min: usize, name: &str) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while ready_count.load(Ordering::SeqCst) < min {
+        while signal.load(Ordering::SeqCst) < min {
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "{name}: wait-for-ready deadline expired (10 s) — the D-05 redial never repopulated the ready pool, so the next flow cannot be tested"
+                "{name}: wait-for-session deadline expired (10 s) — the remote's physical session dial never landed on L2, so the durable session can never serve a flow"
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
-    /// TRSP-03 / D-04 / criterion 5: when the remote's target dial is refused,
-    /// the client observes ErrorKind::ConnectionReset — the D-04 semantic chain
-    /// (remote resets the ready half → the local pump's error path resets the
-    /// client half), observably NOT a graceful close — and the listener
-    /// immediately keeps serving the next flow. Flow 1's reset read and flow 2's
-    /// byte-identity read are plain D-07 reads: flow 2 directly follows the
-    /// satisfied wait-for-ready poll.
+    /// TRSP-03 / D-04 / criterion 5 at M1 seams: when the remote's target dial
+    /// is refused, the client observes ErrorKind::ConnectionReset — the D-04
+    /// semantic chain through the mux (the remote drops the stream without
+    /// poll_close → yamux RST → the local pump's error path resets the client
+    /// half), observably NOT a graceful close — and the session + listener
+    /// keep serving the next flow, which rides the SAME durable session with
+    /// no re-dial (MUX-03 per-stream fail-fast). Flow 1's reset read and flow
+    /// 2's byte-identity read are plain D-07 reads.
     #[tokio::test]
     async fn dial_fail_resets_client_keeps_listener() {
         let (l1, l1_addr) = bind().await;
@@ -278,6 +286,7 @@ mod direct_m0 {
         drop(refuse);
 
         let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
+        let (session_tx, session_rx) = mpsc::channel::<Arc<SessionHandle>>(1);
         let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
 
         let ready_count = Arc::new(AtomicUsize::new(0));
@@ -294,9 +303,10 @@ mod direct_m0 {
             AcceptKind::Ready
         }));
 
+        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx));
         let serve_handle = tokio::spawn(serve(
             client_rx,
-            ready_rx,
+            session_rx,
             TargetAddr::parse_str(TARGET).expect("fixture target parses"),
         ));
 
@@ -314,11 +324,12 @@ mod direct_m0 {
             redial_loop(remote_connect, None, &resolver).await;
         });
 
-        wait_for_ready_count(&ready_count, 1, "dial_fail_resets_client_keeps_listener").await;
+        wait_for_session_established(&ready_count, 1, "dial_fail_resets_client_keeps_listener")
+            .await;
 
         // Flow 1: the target dial is refused → the client read must be a real
-        // ConnectionReset (D-04), never Ok(0) — reset is observably NOT a
-        // graceful close, and no bytes may flow.
+        // ConnectionReset (D-04 chain through the mux), never Ok(0) — reset is
+        // observably NOT a graceful close, and no bytes may flow.
         let mut client1 = TcpStream::connect(l1_addr)
             .await
             .expect("flow 1 client connects to L1");
@@ -336,14 +347,13 @@ mod direct_m0 {
             ),
         }
 
-        // Swap the resolver to the live echo endpoint, then poll a bounded
-        // deadline for the post-failure ready connection (the remote re-dials on
-        // the D-05 REDIAL_INTERVAL after the failed attempt).
+        // Swap the resolver to the live echo endpoint. The M1 session is
+        // DURABLE: flow 2 rides the SAME physical connection — no redial, no
+        // second dial (MUX-03: a per-stream failure kills only that stream).
         shared_map
             .lock()
             .unwrap()
             .insert(TARGET.to_string(), echo_addr);
-        wait_for_ready_count(&ready_count, 2, "dial_fail_resets_client_keeps_listener").await;
 
         // The serve task is still running: the listener keeps serving after a
         // flow failure, never exited.
@@ -352,7 +362,8 @@ mod direct_m0 {
             "dial_fail_resets_client_keeps_listener: the serve task exited after flow 1 failed — the listener must outlive flow failures"
         );
 
-        // Flow 2: byte-identical round-trip — the listener kept serving.
+        // Flow 2: byte-identical round-trip on the SAME session — the listener
+        // kept serving and the durable session survived the failed flow.
         let mut client2 = TcpStream::connect(l1_addr)
             .await
             .expect("flow 2 client connects to L1");
@@ -369,24 +380,36 @@ mod direct_m0 {
             got, PAYLOAD,
             "dial_fail_resets_client_keeps_listener: flow 2 must round-trip byte-identically — the listener kept serving"
         );
+        assert_eq!(
+            ready_count.load(Ordering::SeqCst),
+            1,
+            "dial_fail_resets_client_keeps_listener: flow 2 must ride the SAME durable session — the remote re-dialed after the per-stream failure (MUX-03 fail-fast violated)"
+        );
 
-        for handle in [feed_l1, feed_l2, serve_handle, redial_handle, echo_handle] {
+        for handle in [
+            feed_l1,
+            feed_l2,
+            acceptor,
+            serve_handle,
+            redial_handle,
+            echo_handle,
+        ] {
             handle.abort();
         }
     }
 
-    /// D-02: with the ready pool empty (no L2 ready feeder and no redial loop),
-    /// a client accept is reset within READY_WAIT + a fixed 3 s slack instead of
-    /// hanging, and the serve loop survives — then a late-started L2 + redial
-    /// serves a healthy second flow (the listener is alive through the miss
-    /// path, T6 groundwork). The client-side read rides a
-    /// tokio::time::timeout(8 s) cap OUTSIDE the D-07 assertion: the inner
-    /// resolved read is still asserted as Err(ErrorKind::ConnectionReset) within
-    /// READY_WAIT + 3 s slack (Instant deadline, security_policy.rs:117-148
-    /// shape); the wrapper only terminates a broken run — it never accepts a
-    /// non-reset outcome, and a correct D-02 chain always resolves the inner
-    /// read so the wrapper never fires (8 s = 4 s margin above the 1 s
-    /// READY_WAIT + 3 s slack ceiling).
+    /// D-02: with the session registry empty (no L2 ready feeder and no redial
+    /// loop), a client accept is reset within READY_WAIT + a fixed 3 s slack
+    /// instead of hanging, and the serve loop survives — then a late-started
+    /// L2 + acceptor + redial serves a healthy second flow (the listener is
+    /// alive through the miss path, T6 groundwork). The client-side read rides
+    /// a tokio::time::timeout(8 s) cap OUTSIDE the D-07 assertion: the inner
+    /// resolved read is still asserted as Err(ErrorKind::ConnectionReset)
+    /// within READY_WAIT + 3 s slack (Instant deadline,
+    /// security_policy.rs:117-148 shape); the wrapper only terminates a broken
+    /// run — it never accepts a non-reset outcome, and a correct D-02 chain
+    /// always resolves the inner read so the wrapper never fires (8 s = 4 s
+    /// margin above the 1 s READY_WAIT + 3 s slack ceiling).
     #[tokio::test]
     async fn bounded_wait_reset() {
         let (l1, l1_addr) = bind().await;
@@ -395,11 +418,12 @@ mod direct_m0 {
         let echo_handle = spawn_echo(echo);
 
         let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
+        let (session_tx, session_rx) = mpsc::channel::<Arc<SessionHandle>>(1);
         let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
 
-        // NO L2 ready feeder and NO redial_loop yet: the ready pool stays empty,
-        // and the client must traverse the production Client branch to reach the
-        // miss path at all.
+        // NO L2 ready feeder, NO session acceptor, and NO redial_loop yet: the
+        // session registry stays empty, and the client must traverse the
+        // production Client branch to reach the miss path at all.
         let client_tx2 = client_tx.clone();
         let feed_l1 = tokio::spawn(feeder(
             l1,
@@ -410,13 +434,13 @@ mod direct_m0 {
 
         let serve_handle = tokio::spawn(serve(
             client_rx,
-            ready_rx,
+            session_rx,
             TargetAddr::parse_str(TARGET).expect("fixture target parses"),
         ));
 
         // The D-02 bounded-wait miss: the client connects, serve waits
-        // READY_WAIT (1000 ms) for a ready connection that will never come,
-        // then resets the accept.
+        // READY_WAIT (1000 ms) for a session that will never come, then resets
+        // the accept.
         let mut client1 = TcpStream::connect(l1_addr)
             .await
             .expect("miss-path client connects to L1");
@@ -456,14 +480,16 @@ mod direct_m0 {
             "bounded_wait_reset: the serve task exited on the D-02 miss path — the loop must survive the reset"
         );
 
-        // A healthy second flow still round-trips: start the L2 feeder + redial
-        // loop late and prove the listener serves them.
+        // A healthy second flow still round-trips: start the L2 feeder, the
+        // session acceptor, and the redial loop late and prove the listener
+        // serves them.
         let ready_count = Arc::new(AtomicUsize::new(0));
         let l2_count = ready_count.clone();
         let feed_l2 = tokio::spawn(feeder(l2, ready_tx, client_tx2, move |_| {
             l2_count.fetch_add(1, Ordering::SeqCst);
             AcceptKind::Ready
         }));
+        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx));
 
         let mut fixture_map = HashMap::new();
         fixture_map.insert(TARGET.to_string(), echo_addr);
@@ -474,7 +500,7 @@ mod direct_m0 {
             redial_loop(remote_connect, None, &resolver).await;
         });
 
-        wait_for_ready_count(&ready_count, 1, "bounded_wait_reset").await;
+        wait_for_session_established(&ready_count, 1, "bounded_wait_reset").await;
 
         let mut client2 = TcpStream::connect(l1_addr)
             .await
@@ -493,15 +519,22 @@ mod direct_m0 {
             "bounded_wait_reset: the second flow must round-trip byte-identically — the listener survived the miss path"
         );
 
-        for handle in [feed_l1, feed_l2, serve_handle, redial_handle, echo_handle] {
+        for handle in [
+            feed_l1,
+            feed_l2,
+            acceptor,
+            serve_handle,
+            redial_handle,
+            echo_handle,
+        ] {
             handle.abort();
         }
     }
 
-    /// D-01/D-05: after one flow ends (the client closes — flow end = connection
-    /// end) the remote re-dials on the fixed REDIAL_INTERVAL and the next client
-    /// flow is served immediately — readiness is restored automatically without
-    /// ever touching the listener.
+    /// D-01/D-05 at M1 seams: after one flow ends (the client closes — flow end
+    /// ≠ session end) the durable session carries the next client flow
+    /// immediately WITHOUT any re-dial, and the listener is never touched —
+    /// readiness lives in the session, not a re-dialed pool.
     #[tokio::test]
     async fn redial_keeps_ready() {
         let (l1, l1_addr) = bind().await;
@@ -510,6 +543,7 @@ mod direct_m0 {
         let echo_handle = spawn_echo(echo);
 
         let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
+        let (session_tx, session_rx) = mpsc::channel::<Arc<SessionHandle>>(1);
         let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
 
         let ready_count = Arc::new(AtomicUsize::new(0));
@@ -526,9 +560,10 @@ mod direct_m0 {
             AcceptKind::Ready
         }));
 
+        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx));
         let serve_handle = tokio::spawn(serve(
             client_rx,
-            ready_rx,
+            session_rx,
             TargetAddr::parse_str(TARGET).expect("fixture target parses"),
         ));
 
@@ -541,10 +576,10 @@ mod direct_m0 {
             redial_loop(remote_connect, None, &resolver).await;
         });
 
-        wait_for_ready_count(&ready_count, 1, "redial_keeps_ready").await;
+        wait_for_session_established(&ready_count, 1, "redial_keeps_ready").await;
 
-        // Flow 1: byte-identical round-trip, then the client closes — flow end =
-        // connection end.
+        // Flow 1: byte-identical round-trip, then the client closes — flow end
+        // ≠ session end at M1 seams.
         let mut client1 = TcpStream::connect(l1_addr)
             .await
             .expect("flow 1 client connects to L1");
@@ -561,18 +596,22 @@ mod direct_m0 {
             got, PAYLOAD,
             "redial_keeps_ready: flow 1 must round-trip byte-identically"
         );
-        drop(client1); // the client close ends the flow; the ready slot is consumed
+        drop(client1); // the client close ends the flow, not the session
 
-        // Poll a bounded deadline for the NEXT ready connection: the remote
-        // re-dials on the fixed REDIAL_INTERVAL after the completed flow (D-05).
-        wait_for_ready_count(&ready_count, 2, "redial_keeps_ready").await;
+        // D-05 at M1 seams: the durable session serves flow 2 immediately —
+        // the remote never re-dials while the session is healthy, so the L2
+        // accept count stays at exactly 1 physical dial.
+        assert_eq!(
+            ready_count.load(Ordering::SeqCst),
+            1,
+            "redial_keeps_ready: the remote re-dialed after flow 1 — flow 2 must ride the SAME durable session (M1 readiness lives in the session)"
+        );
         assert!(
             !serve_handle.is_finished(),
-            "redial_keeps_ready: the serve task must never exit — readiness is restored by the re-dial, never by touching the listener"
+            "redial_keeps_ready: the serve task must never exit — readiness is restored by the session, never by touching the listener"
         );
 
-        // Flow 2: served immediately — the automatic re-dial kept the pool
-        // ready.
+        // Flow 2: served immediately by the durable session — no re-dial wait.
         let mut client2 = TcpStream::connect(l1_addr)
             .await
             .expect("flow 2 client connects to L1");
@@ -587,10 +626,17 @@ mod direct_m0 {
             .expect("flow 2 client reads its echo back");
         assert_eq!(
             got2, PAYLOAD,
-            "redial_keeps_ready: flow 2 must be served immediately by the re-dialed ready connection"
+            "redial_keeps_ready: flow 2 must be served immediately by the durable session"
         );
 
-        for handle in [feed_l1, feed_l2, serve_handle, redial_handle, echo_handle] {
+        for handle in [
+            feed_l1,
+            feed_l2,
+            acceptor,
+            serve_handle,
+            redial_handle,
+            echo_handle,
+        ] {
             handle.abort();
         }
     }
@@ -602,12 +648,12 @@ mod direct_m0 {
     const INVALID_HOST: &str = "corp-db.invalid";
     const INVALID_PORT: u16 = 5432;
 
-    /// TRSP-05 / D-09 / Pitfall 2: the target string crosses the hello VERBATIM
-    /// and is resolved and dialed ONLY on the remote side. The injected
-    /// recording resolver maps exactly ("corp-db.invalid", 5432) →
-    /// 127.0.0.1:<echo-port> (an address that exists only in the remote's
-    /// world), bytes flow to it, and the local world provably cannot resolve
-    /// the name (async lookup_host must fail — a local dial would die
+    /// TRSP-05 / D-09 / Pitfall 2 at M1 seams: the target string crosses the
+    /// M1 data hello VERBATIM and is resolved and dialed ONLY on the remote
+    /// side. The injected recording resolver maps exactly ("corp-db.invalid",
+    /// 5432) → 127.0.0.1:<echo-port> (an address that exists only in the
+    /// remote's world), bytes flow to it, and the local world provably cannot
+    /// resolve the name (async lookup_host must fail — a local dial would die
     /// instantly). Resolution/dialing is remote-only by proof, not by comment.
     #[tokio::test]
     async fn remote_only_resolution() {
@@ -617,10 +663,11 @@ mod direct_m0 {
         let echo_handle = spawn_echo(echo);
 
         let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
+        let (session_tx, session_rx) = mpsc::channel::<Arc<SessionHandle>>(1);
         let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
 
-        let ready_landed = Arc::new(AtomicBool::new(false));
-        let l2_flag = ready_landed.clone();
+        let dial_landed = Arc::new(AtomicUsize::new(0));
+        let l2_count = dial_landed.clone();
         let client_tx2 = client_tx.clone();
         let feed_l1 = tokio::spawn(feeder(
             l1,
@@ -629,13 +676,14 @@ mod direct_m0 {
             pullpipe::local::classify,
         ));
         let feed_l2 = tokio::spawn(feeder(l2, ready_tx, client_tx2, move |_| {
-            l2_flag.store(true, Ordering::SeqCst);
+            l2_count.fetch_add(1, Ordering::SeqCst);
             AcceptKind::Ready
         }));
 
+        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx));
         let serve_handle = tokio::spawn(serve(
             client_rx,
-            ready_rx,
+            session_rx,
             TargetAddr::parse_str(INVALID_TARGET).expect("fixture target parses"),
         ));
 
@@ -651,15 +699,8 @@ mod direct_m0 {
             redial_loop(remote_connect, None, &resolver).await;
         });
 
-        // Wait for the first ready dial, then one byte-identical round-trip.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while !ready_landed.load(Ordering::SeqCst) {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "remote_only_resolution: remote ready dial never landed on L2 within 10 s"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        // Wait for the first session dial, then one byte-identical round-trip.
+        wait_for_session_established(&dial_landed, 1, "remote_only_resolution").await;
 
         let mut client = TcpStream::connect(l1_addr)
             .await
@@ -706,20 +747,28 @@ mod direct_m0 {
             );
         }
 
-        for handle in [feed_l1, feed_l2, serve_handle, redial_handle, echo_handle] {
+        for handle in [
+            feed_l1,
+            feed_l2,
+            acceptor,
+            serve_handle,
+            redial_handle,
+            echo_handle,
+        ] {
             handle.abort();
         }
     }
 
     /// One dial_timeout_applies leg: L1 production-classify feeder + serve, L2
-    /// always-Ready feeder, wait-for-ready, and the redial loop with the given
-    /// dial_timeout and target mapping, then one client whose read must observe
-    /// ErrorKind::ConnectionReset (the D-04 chain — the failure surfaces at the
-    /// CLIENT socket). `enforce_ceiling` arms the Some(1 s) leg's two caps: the
-    /// 8 s tokio::time::timeout OUTSIDE the D-07 assertion (a broken chain
-    /// panics at 8 s instead of hanging the suite) plus the 5 s client-side
-    /// Instant ceiling; the None leg's plain-connect path runs unwrapped (no
-    /// wrap, no panic — an instantly-refused port surfaces the same reset shape
+    /// always-Ready feeder + session acceptor, wait-for-session, and the redial
+    /// loop with the given dial_timeout and target mapping, then one client
+    /// whose read must observe ErrorKind::ConnectionReset (the D-04 chain
+    /// through the mux — the failure surfaces at the CLIENT socket).
+    /// `enforce_ceiling` arms the Some(1 s) leg's two caps: the 8 s
+    /// tokio::time::timeout OUTSIDE the D-07 assertion (a broken chain panics
+    /// at 8 s instead of hanging the suite) plus the 5 s client-side Instant
+    /// ceiling; the None leg's plain-connect path runs unwrapped (no wrap, no
+    /// panic — an instantly-refused port surfaces the same reset shape
     /// promptly).
     async fn run_dial_timeout_leg(
         dial_timeout: Option<Duration>,
@@ -730,6 +779,7 @@ mod direct_m0 {
         let (l2, l2_addr) = bind().await;
 
         let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
+        let (session_tx, session_rx) = mpsc::channel::<Arc<SessionHandle>>(1);
         let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
 
         let ready_count = Arc::new(AtomicUsize::new(0));
@@ -746,9 +796,10 @@ mod direct_m0 {
             AcceptKind::Ready
         }));
 
+        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx));
         let serve_handle = tokio::spawn(serve(
             client_rx,
-            ready_rx,
+            session_rx,
             TargetAddr::parse_str(TARGET).expect("fixture target parses"),
         ));
 
@@ -761,7 +812,7 @@ mod direct_m0 {
             redial_loop(remote_connect, dial_timeout, &resolver).await;
         });
 
-        wait_for_ready_count(&ready_count, 1, "dial_timeout_applies").await;
+        wait_for_session_established(&ready_count, 1, "dial_timeout_applies").await;
 
         let mut client = TcpStream::connect(l1_addr)
             .await
@@ -820,22 +871,23 @@ mod direct_m0 {
         // completes (on the Elapsed-panic path the #[tokio::test] runtime
         // teardown drops the spawned task, so the suite still terminates —
         // failing fast, never hanging).
-        for handle in [feed_l1, feed_l2, serve_handle, redial_handle] {
+        for handle in [feed_l1, feed_l2, acceptor, serve_handle, redial_handle] {
             handle.abort();
         }
     }
 
-    /// D-03 behavioral half, bounded with a named observable: with the redial
-    /// loop spawned at dial_timeout = Some(1 s) and a TEST-NET non-routable
-    /// target (192.0.2.1:45678, RFC 5737 — never bound, never reachable), the
-    /// LOCAL client's read observes Err(ErrorKind::ConnectionReset) within a
-    /// fixed 5 s ceiling — the D-04 chain completing (the 1 s timeout kills the
-    /// dial, the remote resets the ready half, the local pump's error path
-    /// resets the client half), measured client-side with an Instant deadline
-    /// and wrapped caps as prescribed — and the None leg completes with the same
+    /// D-03 behavioral half at M1 seams, bounded with a named observable: with
+    /// the redial loop spawned at dial_timeout = Some(1 s) and a TEST-NET
+    /// non-routable target (192.0.2.1:45678, RFC 5737 — never bound, never
+    /// reachable), the LOCAL client's read observes
+    /// Err(ErrorKind::ConnectionReset) within a fixed 5 s ceiling — the D-04
+    /// chain completing through the mux (the 1 s timeout kills the dial, the
+    /// remote drops the stream → yamux RST, the local pump's error path resets
+    /// the client half), measured client-side with an Instant deadline and
+    /// wrapped caps as prescribed — and the None leg completes with the same
     /// reset shape against an instantly-refused port (plain-connect path, no
-    /// wrap, no panic; the 0⇒None/n⇒Some mapping itself is locked at unit level
-    /// by 02-02's dial_timeout_binding).
+    /// wrap, no panic; the 0⇒None/n⇒Some mapping itself is locked at unit
+    /// level by 02-02's dial_timeout_binding).
     #[tokio::test]
     async fn dial_timeout_applies() {
         // Some(1 s) leg: TEST-NET non-routable — the connect attempt is always

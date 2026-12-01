@@ -1,10 +1,16 @@
-//! Local role (D-01/D-02, T6 groundwork): bind mapping #0, classify every accept
-//! on the one listener and route both kinds to defined terminating handlers —
-//! Client ⇒ the handoff channel into serve's bounded-wait path, Ready ⇒ pool-insert
-//! (capacity 1; full pool resets the newcomer). The listener stays decoupled from
-//! flow lifetime: per-flow errors never exit the loop, and Ctrl-C exits cleanly.
+//! Local role (D-01/D-02/D-05, T6 groundwork, MUX-01): bind mapping #0,
+//! classify every accept on the one listener and route both kinds to defined
+//! terminating handlers — Client ⇒ the handoff channel into serve's
+//! bounded-wait path, Ready ⇒ the session-acceptor glue that upgrades each
+//! physical dial into ONE durable session over the production `accept_ready`
+//! path and re-publishes its handle until the session dies. Serve hands each
+//! client a freshness-tested session (WR-06), opens a data stream, writes the
+//! M1 data hello, and spawns the pump over the stream adapter. The listener
+//! stays decoupled from flow lifetime: per-flow errors never exit the loop,
+//! and Ctrl-C exits cleanly.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::{TcpListener, TcpStream};
@@ -12,7 +18,9 @@ use tokio::sync::mpsc;
 
 use crate::cli::TargetAddr;
 use crate::config::{Config, ConfigError};
-use crate::pump::{CloseReason, configure_tcp, pump, reset, write_hello};
+use crate::hello::write_data_hello;
+use crate::pump::{CloseReason, configure_tcp, pump, reset};
+use crate::session::{self, SessionConfig, SessionHandle};
 
 /// D-02's "≈1 s": the bounded window a client accept waits for a ready connection
 /// before the accept is reset (RESEARCH Example 4).
@@ -91,15 +99,64 @@ pub async fn feeder(
     }
 }
 
-/// The bounded-wait serve loop (D-02), which NEVER accepts: every (client, peer)
-/// pair arrives pre-classified through the client channel, so no unclassified
-/// accept can slip past the classifier. Hit ⇒ configure both sockets, write the
-/// hello, log the D-06 open line, then spawn the flow whose non-Graceful close
-/// logs the D-04 local failure line — a flow error never exits this loop. Miss ⇒
-/// reset the accept with one INFO line and keep serving.
+/// The session registry glue (D-02/D-05): each Ready physical dial becomes ONE
+/// durable session via the production `accept_ready` path, and the handle is
+/// re-published to serve for every client until the session dies — a torn
+/// session logs one INFO line and the loop returns to accepting the next
+/// (fixed-rhythm redial) dial. The pooled send parks on the bounded channel
+/// (bounded mpsc + pause, Shared Pattern 7); the death wake is the drive
+/// task's watch, not a busy poll.
+pub async fn session_acceptor(
+    mut ready_rx: mpsc::Receiver<TcpStream>,
+    session_tx: mpsc::Sender<Arc<SessionHandle>>,
+) {
+    while let Some(sock) = ready_rx.recv().await {
+        let peer = sock
+            .peer_addr()
+            .map(|p| p.to_string())
+            .unwrap_or_else(|_| "unknown peer".into());
+        let session =
+            match session::accept_ready(sock, session::yamux_config(), SessionConfig::production())
+                .await
+            {
+                Ok(session) => Arc::new(session),
+                Err(e) => {
+                    tracing::info!("session from {peer} failed: {e}");
+                    continue;
+                }
+            };
+        loop {
+            tokio::select! {
+                biased;
+                sent = session_tx.send(session.clone()) => {
+                    if sent.is_err() {
+                        // serve has gone away — the process is shutting down.
+                        return;
+                    }
+                    if !session.is_alive() {
+                        break;
+                    }
+                }
+                _ = session.wait_death() => {
+                    break;
+                }
+            }
+        }
+        tracing::info!("session from {peer} lost; awaiting the next dial");
+    }
+}
+
+/// The bounded-wait serve loop (D-02/D-05/MUX-01), which NEVER accepts: every
+/// (client, peer) pair arrives pre-classified through the client channel, so
+/// no unclassified accept can slip past the classifier. Hit ⇒ the D-05
+/// freshness gate on the pooled session (WR-06: stale ⇒ treat as miss, one
+/// atomic read, zero accept-time probing) ⇒ open one data stream ⇒ write the
+/// M1 data hello ⇒ log the D-06 open line ⇒ spawn the flow whose non-Graceful
+/// close logs the D-04 local failure line — a flow error never exits this
+/// loop. Miss ⇒ reset the accept with one INFO line and keep serving.
 pub async fn serve(
     mut client_rx: mpsc::Receiver<(TcpStream, SocketAddr)>,
-    mut ready_rx: mpsc::Receiver<TcpStream>,
+    mut session_rx: mpsc::Receiver<Arc<SessionHandle>>,
     target: TargetAddr,
 ) {
     while let Some((sock, peer)) = client_rx.recv().await {
@@ -107,22 +164,39 @@ pub async fn serve(
             reset(&sock);
             continue;
         }
-        match tokio::time::timeout(READY_WAIT, ready_rx.recv()).await {
-            Ok(Some(mut ready)) => {
-                if configure_tcp(&ready).is_err() {
-                    reset(&ready);
+        match tokio::time::timeout(READY_WAIT, session_rx.recv()).await {
+            Ok(Some(session)) => {
+                if !session.is_fresh(tokio::time::Instant::now()) {
                     reset(&sock);
+                    tracing::info!(
+                        "stale session at accept (no traffic within the heartbeat window); reset accept from {peer}"
+                    );
                     continue;
                 }
-                if write_hello(&mut ready, &target.to_string()).await.is_err() {
-                    reset(&ready);
+                let mut stream = match session.open_stream().await {
+                    Ok(stream) => stream,
+                    Err(e) => {
+                        // Cap overflow resets only this accept; the session
+                        // survives (RESEARCH Pitfall 3).
+                        reset(&sock);
+                        tracing::info!("cannot open data stream for {peer} -> {target}: {e}");
+                        continue;
+                    }
+                };
+                if write_data_hello(&mut stream, &target.to_string())
+                    .await
+                    .is_err()
+                {
+                    // `stream` drops without poll_close → yamux RST → the
+                    // remote sees the torn stream (D-01); the client is reset
+                    // directly here.
                     reset(&sock);
                     continue;
                 }
                 tracing::info!("flow {peer} -> {target} opened");
                 let target_str = target.to_string();
                 tokio::spawn(async move {
-                    let report = pump(sock, ready).await;
+                    let report = pump(sock, stream).await;
                     if !matches!(report.reason, CloseReason::Graceful) {
                         tracing::info!("flow {peer} -> {target_str} failed: {:?}", report.reason);
                     }
@@ -137,9 +211,10 @@ pub async fn serve(
 }
 
 /// Bind mapping #0 (D-03: single-mapping execution) and hold until Ctrl-C: the
-/// feeder classifies on the listener while serve pairs ready and client
-/// connections. The feeder JoinHandle is held and aborted when run() returns so no
-/// stray task survives past process exit.
+/// feeder classifies on the listener, the session-acceptor glue upgrades each
+/// Ready dial into a durable session, and serve pairs client and session
+/// connections. Both spawned handles are held and aborted when run() returns
+/// so no stray task survives past process exit.
 pub async fn run(config: Config) -> Result<(), ConfigError> {
     let mapping = config
         .mappings
@@ -157,13 +232,16 @@ pub async fn run(config: Config) -> Result<(), ConfigError> {
     tracing::info!("listening on {} -> {}", mapping.listen, mapping.target);
     let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
     let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
+    let (session_tx, session_rx) = mpsc::channel::<Arc<SessionHandle>>(1);
     let feed = tokio::spawn(feeder(listener, ready_tx, client_tx, classify));
+    let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx));
     tokio::select! {
-        _ = serve(client_rx, ready_rx, mapping.target.clone()) => {}
+        _ = serve(client_rx, session_rx, mapping.target.clone()) => {}
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("received signal, shutting down");
         }
     }
     feed.abort();
+    acceptor.abort();
     Ok(())
 }

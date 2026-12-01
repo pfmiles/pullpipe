@@ -1,8 +1,11 @@
-//! Remote role (D-01/D-03/D-05/D-09, T5): the fixed-interval re-dial loop keeps a
-//! ready connection pooled on the local side; each flow's hello carries the target
-//! string which is resolved and dialed ONLY here, through the injectable resolver
-//! seam, under the D-03 timeout. Target-dial failures reset the ready half so the
-//! local pump's error path resets the client (D-04), and Ctrl-C exits.
+//! Remote role (D-01/D-03/D-05/D-09, T5, MUX-01): the fixed-interval re-dial
+//! loop keeps ONE durable yamux session established on the local side (physical
+//! dial → control hello, D-09); every inbound data stream re-encodes the M0
+//! pipeline — read the validated data hello, resolve the target ONLY here
+//! through the injectable resolver seam, dial under the D-03 timeout — and a
+//! spawned pump splices the stream leg to the target socket (task-per-stream,
+//! MUX-03). Per-stream failures reset only that stream; session death returns
+//! control to the fixed rhythm; Ctrl-C exits.
 
 use std::io;
 use std::net::SocketAddr;
@@ -12,7 +15,9 @@ use tokio::net::TcpStream;
 
 use crate::cli::{RemoteArgs, TargetAddr};
 use crate::config::ConfigError;
-use crate::pump::{CloseReason, configure_tcp, pump, read_hello, reset};
+use crate::hello::read_data_hello;
+use crate::pump::{CloseReason, configure_tcp, pump};
+use crate::session::{self, SessionConfig, SessionStream};
 
 /// Injectable resolver seam (D-09): the ONLY dial path in the codebase — local.rs
 /// never imports any resolver type, so target resolution is remote-side by
@@ -48,42 +53,37 @@ pub const REDIAL_INTERVAL: Duration = Duration::from_secs(2);
 /// D-05 2 s rhythm survives every failure mode.
 const READY_OP_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Fixed-interval re-dial (D-01/D-05): one dial attempt per iteration; after a
-/// completed flow the loop sleeps the fixed interval before the next ready dial
-/// (the D-02 bounded wait absorbs that window), a failed attempt logs one line and
-/// keeps the same 2 s rhythm.
+/// Fixed-interval re-dial (D-01/D-05): one session attempt per iteration; a
+/// completed session serves inbound streams until it dies (D-02's bounded wait
+/// absorbs the re-dial window), a failed attempt logs one line and keeps the
+/// same 2 s rhythm.
 pub async fn redial_loop<R: TargetResolver>(
     connect: TargetAddr,
     dial_timeout: Option<Duration>,
     resolver: &R,
 ) {
     loop {
-        if let Err(e) = dial_ready_and_serve(&connect, dial_timeout, resolver).await {
+        if let Err(e) = establish_and_serve(&connect, dial_timeout, resolver).await {
             tracing::info!("dial {connect} failed: {e} (redial in {REDIAL_INTERVAL:?})");
         }
-        // Fixed rhythm (D-05 / Example 5 verbatim): the interval sleeps after every
-        // attempt — a completed flow ends the ready state until the next dial lands
-        // (D-02's bounded wait absorbs exactly that window), and a failed one keeps
-        // the same 2 s pace without backoff/jitter.
+        // Fixed rhythm (D-05 / Example 5 verbatim): the interval sleeps after
+        // every attempt — a healthy session serves until it dies, and a failed
+        // one keeps the same 2 s pace without backoff/jitter.
         tokio::time::sleep(REDIAL_INTERVAL).await;
     }
 }
 
-/// One ready-dial attempt (Example 5): dial the local end, configure, read and
-/// validate the hello, resolve the target via the seam under the WR-07 bound,
-/// dial it under the D-03 timeout, then pump until close with the D-06 close
-/// line. The two ready-leg awaits (ready connect + hello read) are bounded by
-/// READY_OP_TIMEOUT (WR-02) so a stalling peer costs at most one attempt,
-/// never the loop. Every target-stage failure resets the ready half so the
-/// local pump propagates the RST to the client (D-04); the single INFO report
-/// per failed attempt is redial_loop's D-05 line (IN-03 — the reason, target
-/// string included, rides the anyhow context chain, so no double report).
-async fn dial_ready_and_serve<R: TargetResolver>(
+/// One session attempt (Example 5 re-encoded over yamux — RESEARCH Pattern 5):
+/// dial the local end under the WR-02 bound, configure, build the session
+/// (control hello first, D-09), then serve every inbound data stream until
+/// the session dies. Session death is NOT an error: one INFO line and the
+/// fixed-rhythm redial (D-02/D-05, no backoff, no jitter).
+async fn establish_and_serve<R: TargetResolver>(
     local: &TargetAddr,
     dial_timeout: Option<Duration>,
     resolver: &R,
 ) -> anyhow::Result<()> {
-    let mut ready = match tokio::time::timeout(
+    let sock = match tokio::time::timeout(
         READY_OP_TIMEOUT,
         TcpStream::connect((local.host.as_str(), local.port)),
     )
@@ -93,53 +93,69 @@ async fn dial_ready_and_serve<R: TargetResolver>(
         Ok(Err(e)) => anyhow::bail!("ready dial to {local} failed: {e}"),
         Err(_) => anyhow::bail!("ready dial to {local} timed out"),
     };
-    configure_tcp(&ready)?;
-    let target_str = match tokio::time::timeout(READY_OP_TIMEOUT, read_hello(&mut ready)).await {
-        Ok(Ok(Some(target))) => target,
-        Ok(Ok(None)) => {
-            reset(&ready);
-            anyhow::bail!("hello rejected (bad version/length/encoding or invalid target)");
+    configure_tcp(&sock)?;
+    let session = session::establish(sock, session::yamux_config(), SessionConfig::production())
+        .await
+        .map_err(|e| anyhow::anyhow!("session establishment with {local} failed: {e}"))?;
+    while let Some(stream) = session.next_inbound_stream().await {
+        let stream = session.wrap_inbound_stream(stream);
+        // Task-per-stream (MUX-03): the per-flow pump spawned like the local
+        // side, so concurrent flows forward independently; the resolver seam
+        // stays inside setup_flow, borrowed inline (never across the spawn).
+        match setup_flow(stream, dial_timeout, resolver).await {
+            Ok((stream, target_sock, target_str)) => {
+                tokio::spawn(run_flow(stream, target_sock, target_str));
+            }
+            Err(e) => {
+                // The stream was dropped without `poll_close` → yamux RST →
+                // the local pump resets that client (D-04 chain); the session
+                // survives (MUX-03 fail-fast).
+                tracing::info!("inbound stream setup failed: {e:#}");
+            }
         }
-        Ok(Err(e)) => {
-            reset(&ready);
-            anyhow::bail!("hello read failed: {e}");
-        }
-        Err(_) => {
-            reset(&ready);
-            anyhow::bail!("hello read timed out");
-        }
-    };
-    // From here on every failure is a target-stage failure: reset the ready half
-    // (D-08) and log the target + reason (D-04) — the hello re-parse included
-    // (WR-05): read_hello already validated the same string, but any future
-    // divergence between the two parsers must still emit the D-04 RST chain,
-    // never a graceful close.
+    }
+    // Session death (drive task poisoned, every adapter erroring) is the
+    // registry channel closing — one INFO line, then the fixed rhythm.
+    tracing::info!("session with {local} lost; redial in {REDIAL_INTERVAL:?} (D-05)");
+    Ok(())
+}
+
+/// One inbound data stream's setup (Example 5 stage-chain at M1 seams): read
+/// and validate the data hello under the WR-02 bound, re-parse the target
+/// (WR-05 — `read_data_hello` already validated the same string, but any
+/// divergence between the parsers must still kill only this stream), resolve
+/// under the shared WR-07 budget, dial under the D-03 `--dial-timeout`, and
+/// configure the target socket (TRSP-04). Every failure drops the stream
+/// without `poll_close` (yamux RST) and bails — never a session-level reset.
+async fn setup_flow<R: TargetResolver>(
+    mut stream: SessionStream,
+    dial_timeout: Option<Duration>,
+    resolver: &R,
+) -> anyhow::Result<(SessionStream, TcpStream, String)> {
+    let target_str =
+        match tokio::time::timeout(READY_OP_TIMEOUT, read_data_hello(&mut stream)).await {
+            Ok(Ok(Some(target))) => target,
+            Ok(Ok(None)) => {
+                anyhow::bail!("hello rejected (bad version/length/encoding or invalid target)");
+            }
+            Ok(Err(e)) => anyhow::bail!("hello read failed: {e}"),
+            Err(_) => anyhow::bail!("hello read timed out"),
+        };
     let target = match TargetAddr::parse_str(&target_str) {
         Ok(t) => t,
-        Err(e) => {
-            reset(&ready);
-            return Err(anyhow::anyhow!("invalid target in hello: {e}"));
-        }
+        Err(e) => return Err(anyhow::anyhow!("invalid target in hello: {e}")),
     };
     // WR-07: the resolve await is bounded — a stalling DNS resolver can no
-    // longer freeze this attempt (and with it the D-05 rhythm) or outwait the
-    // --dial-timeout budget that gates the connect immediately after. With a
-    // configured timeout the resolve shares that same budget; with 0 (OS
-    // default connect) the internal READY_OP_TIMEOUT liveness cap applies,
-    // mirroring the two ready-leg bounds above (WR-02 family) — this is a
-    // liveness cap on the resolve step, not a change to D-03's dial semantics.
+    // longer freeze this stream's setup outwaiting the --dial-timeout budget
+    // that gates the connect immediately after.
     let resolve_budget = dial_timeout.unwrap_or(READY_OP_TIMEOUT);
     let addrs =
         match tokio::time::timeout(resolve_budget, resolver.resolve(&target.host, target.port))
             .await
         {
             Ok(Ok(addrs)) => addrs,
-            Ok(Err(e)) => {
-                reset(&ready);
-                return Err(anyhow::anyhow!("resolve {target_str} failed: {e}"));
-            }
+            Ok(Err(e)) => return Err(anyhow::anyhow!("resolve {target_str} failed: {e}")),
             Err(_) => {
-                reset(&ready);
                 return Err(anyhow::anyhow!(
                     "resolve {target_str} failed: resolve timeout"
                 ));
@@ -149,33 +165,27 @@ async fn dial_ready_and_serve<R: TargetResolver>(
         Some(d) => match tokio::time::timeout(d, TcpStream::connect(addrs.as_slice())).await {
             Ok(connect) => match connect {
                 Ok(sock) => sock,
-                Err(e) => {
-                    reset(&ready);
-                    return Err(anyhow::anyhow!("target dial for {target_str} failed: {e}"));
-                }
+                Err(e) => return Err(anyhow::anyhow!("target dial for {target_str} failed: {e}")),
             },
-            Err(_) => {
-                reset(&ready);
-                return Err(anyhow::anyhow!("dial timeout for target {target_str}"));
-            }
+            Err(_) => return Err(anyhow::anyhow!("dial timeout for target {target_str}")),
         },
         None => match TcpStream::connect(addrs.as_slice()).await {
             Ok(sock) => sock,
-            Err(e) => {
-                reset(&ready);
-                return Err(anyhow::anyhow!("target dial for {target_str} failed: {e}"));
-            }
+            Err(e) => return Err(anyhow::anyhow!("target dial for {target_str} failed: {e}")),
         },
     };
     if let Err(e) = configure_tcp(&target_sock) {
-        reset(&ready);
         return Err(anyhow::anyhow!("failed to configure target socket: {e}"));
     }
-    let report = pump(ready, target_sock).await;
-    // IN-04: on the error path copy_bidirectional reports no partial counts, so
-    // the D-06 close line must not fabricate "0 -> 0 bytes" after real traffic
-    // flowed — graceful close keeps its byte accounting, error close names the
-    // reason only.
+    Ok((stream, target_sock, target_str))
+}
+
+/// The per-stream pump task: splice the session stream leg to the target with
+/// the D-06 close lines — IN-04 discipline: graceful close prints byte counts,
+/// error close prints the reason only (no fabricated `0 -> 0` after real
+/// traffic).
+async fn run_flow(stream: SessionStream, target_sock: TcpStream, target_str: String) {
+    let report = pump(stream, target_sock).await;
     match report.reason {
         CloseReason::Graceful => tracing::info!(
             "flow {target_str} closed: {} -> {} bytes, reason {:?}",
@@ -188,7 +198,6 @@ async fn dial_ready_and_serve<R: TargetResolver>(
             report.reason
         ),
     }
-    Ok(())
 }
 
 /// Run the fixed-interval re-dial loop until Ctrl-C. D-03's CLI flag binds
