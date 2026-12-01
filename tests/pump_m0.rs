@@ -144,9 +144,13 @@ mod pump_m0 {
                 // MSG_PEEK proves delivery and leaves the byte pending so the
                 // linger-0 close below has unread data to discard (⇒ real RST).
                 let mut probe = [std::mem::MaybeUninit::uninit(); 1];
-                SockRef::from(&conn)
+                let n = SockRef::from(&conn)
                     .peek(&mut probe)
                     .expect("the local drain-ack must arrive before the reset");
+                // IN-06: peek must observe the ack — an EOF-satisfied peek
+                // would mean the reset fired without the ack, and the test
+                // would be passing on coincidence.
+                assert_eq!(n, 1, "MSG_PEEK must observe the single drain-ack byte");
                 abrupt_close(conn);
             });
             let (accepted, _) = std_listener.accept().unwrap();

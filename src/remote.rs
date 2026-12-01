@@ -12,7 +12,7 @@ use tokio::net::TcpStream;
 
 use crate::cli::{RemoteArgs, TargetAddr};
 use crate::config::ConfigError;
-use crate::pump::{configure_tcp, pump, read_hello, reset};
+use crate::pump::{CloseReason, configure_tcp, pump, read_hello, reset};
 
 /// Injectable resolver seam (D-09): the ONLY dial path in the codebase — local.rs
 /// never imports any resolver type, so target resolution is remote-side by
@@ -70,13 +70,14 @@ pub async fn redial_loop<R: TargetResolver>(
 }
 
 /// One ready-dial attempt (Example 5): dial the local end, configure, read and
-/// validate the hello, resolve the target via the seam, dial it under the D-03
-/// timeout, then pump until close with the D-06 close line. The two ready-leg
-/// awaits (ready connect + hello read) are bounded by READY_OP_TIMEOUT (WR-02)
-/// so a stalling peer costs at most one attempt, never the loop. Every
-/// target-stage failure resets the ready half so the local pump propagates the
-/// RST to the client (D-04: one INFO line naming the target string and the
-/// reason).
+/// validate the hello, resolve the target via the seam under the WR-07 bound,
+/// dial it under the D-03 timeout, then pump until close with the D-06 close
+/// line. The two ready-leg awaits (ready connect + hello read) are bounded by
+/// READY_OP_TIMEOUT (WR-02) so a stalling peer costs at most one attempt,
+/// never the loop. Every target-stage failure resets the ready half so the
+/// local pump propagates the RST to the client (D-04); the single INFO report
+/// per failed attempt is redial_loop's D-05 line (IN-03 — the reason, target
+/// string included, rides the anyhow context chain, so no double report).
 async fn dial_ready_and_serve<R: TargetResolver>(
     local: &TargetAddr,
     dial_timeout: Option<Duration>,
@@ -120,27 +121,41 @@ async fn dial_ready_and_serve<R: TargetResolver>(
             return Err(anyhow::anyhow!("invalid target in hello: {e}"));
         }
     };
-    let addrs = match resolver.resolve(&target.host, target.port).await {
-        Ok(addrs) => addrs,
-        Err(e) => {
-            reset(&ready);
-            tracing::info!("target dial for {target_str} failed: {e}");
-            return Err(anyhow::anyhow!("resolve {target_str} failed: {e}"));
-        }
-    };
+    // WR-07: the resolve await is bounded — a stalling DNS resolver can no
+    // longer freeze this attempt (and with it the D-05 rhythm) or outwait the
+    // --dial-timeout budget that gates the connect immediately after. With a
+    // configured timeout the resolve shares that same budget; with 0 (OS
+    // default connect) the internal READY_OP_TIMEOUT liveness cap applies,
+    // mirroring the two ready-leg bounds above (WR-02 family) — this is a
+    // liveness cap on the resolve step, not a change to D-03's dial semantics.
+    let resolve_budget = dial_timeout.unwrap_or(READY_OP_TIMEOUT);
+    let addrs =
+        match tokio::time::timeout(resolve_budget, resolver.resolve(&target.host, target.port))
+            .await
+        {
+            Ok(Ok(addrs)) => addrs,
+            Ok(Err(e)) => {
+                reset(&ready);
+                return Err(anyhow::anyhow!("resolve {target_str} failed: {e}"));
+            }
+            Err(_) => {
+                reset(&ready);
+                return Err(anyhow::anyhow!(
+                    "resolve {target_str} failed: resolve timeout"
+                ));
+            }
+        };
     let target_sock = match dial_timeout {
         Some(d) => match tokio::time::timeout(d, TcpStream::connect(addrs.as_slice())).await {
             Ok(connect) => match connect {
                 Ok(sock) => sock,
                 Err(e) => {
                     reset(&ready);
-                    tracing::info!("target dial for {target_str} failed: {e}");
                     return Err(anyhow::anyhow!("target dial for {target_str} failed: {e}"));
                 }
             },
             Err(_) => {
                 reset(&ready);
-                tracing::info!("target dial for {target_str} failed: dial timeout");
                 return Err(anyhow::anyhow!("dial timeout for target {target_str}"));
             }
         },
@@ -148,7 +163,6 @@ async fn dial_ready_and_serve<R: TargetResolver>(
             Ok(sock) => sock,
             Err(e) => {
                 reset(&ready);
-                tracing::info!("target dial for {target_str} failed: {e}");
                 return Err(anyhow::anyhow!("target dial for {target_str} failed: {e}"));
             }
         },
@@ -158,12 +172,22 @@ async fn dial_ready_and_serve<R: TargetResolver>(
         return Err(anyhow::anyhow!("failed to configure target socket: {e}"));
     }
     let report = pump(ready, target_sock).await;
-    tracing::info!(
-        "flow {target_str} closed: {} -> {} bytes, reason {:?}",
-        report.client_to_target,
-        report.target_to_client,
-        report.reason
-    );
+    // IN-04: on the error path copy_bidirectional reports no partial counts, so
+    // the D-06 close line must not fabricate "0 -> 0 bytes" after real traffic
+    // flowed — graceful close keeps its byte accounting, error close names the
+    // reason only.
+    match report.reason {
+        CloseReason::Graceful => tracing::info!(
+            "flow {target_str} closed: {} -> {} bytes, reason {:?}",
+            report.client_to_target,
+            report.target_to_client,
+            report.reason
+        ),
+        _ => tracing::info!(
+            "flow {target_str} closed with error, reason {:?}",
+            report.reason
+        ),
+    }
     Ok(())
 }
 
