@@ -17,22 +17,25 @@ path = "src/lib.rs"
 [dependencies]
 anyhow = "=1.0.104"
 clap = { version = "=4.6.7", features = ["derive", "env"] }
+futures = "=0.3.34"
 serde = { version = "=1.0.229", features = ["derive"] }
 socket2 = "=0.6.5"
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.0", features = ["rt-multi-thread", "net", "macros", "signal", "io-util", "time", "sync"] }
+tokio-util = { version = "=0.7.20", features = ["compat"] }
 toml = "=1.1.8"
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
+yamux = "=0.14.1"
 
-# D-08: spike-only crates are dev-dependencies — the release binary never links them.
+# D-08: yamux/futures/tokio-util were spike-validated as dev-dependencies and are
+# promoted to main dependencies for M1 at the identical =pins (no version churn —
+# the pins already live in Cargo.lock); the remaining spike-only crates stay
+# dev-dependencies so the release binary never links them.
 [dev-dependencies]
 assert_cmd = "=2.2.2"
-futures = "=0.3.34"
 predicates = "=3.1.4"
 snow = "=0.10.0"
-tokio-util = { version = "=0.7.20", features = ["compat"] }
-yamux = "=0.14.1"
 
 # Release-only profile flags (matches rathole's proven config); never under dev/test.
 [profile.release]

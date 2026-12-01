@@ -8,7 +8,7 @@ use std::io;
 use std::time::Duration;
 
 use socket2::SockRef;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::cli::TargetAddr;
@@ -55,20 +55,38 @@ pub struct PumpReport {
     pub reason: CloseReason,
 }
 
+/// D-01/D-08 reset seam (Pattern 3): the single abstraction the M1 transport
+/// swap adds to the pump — `TcpStream` delegates to the linger-0 real-RST home
+/// below; the M1 yamux stream adapter implements it as a no-op because dropping
+/// the adapter without `poll_close` makes yamux emit its own RST frame.
+pub trait Resettable {
+    fn reset_half(&self);
+}
+
+impl Resettable for TcpStream {
+    fn reset_half(&self) {
+        reset(self);
+    }
+}
+
 /// Bidirectional splice between two NODELAY-configured sockets (TRSP-01/02/03).
 /// Ok = double EOF: copy_bidirectional already invoked shutdown(WR) on each side
 /// per direction, so half-close propagated (T1). Err = the hop that has not yet
 /// noticed gets a RESET so the T2 semantic chain reaches the client (Pitfall 1).
-pub async fn pump(mut client: TcpStream, mut target: TcpStream) -> PumpReport {
-    match tokio::io::copy_bidirectional(&mut client, &mut target).await {
+pub async fn pump<A, B>(mut a: A, mut b: B) -> PumpReport
+where
+    A: AsyncRead + AsyncWrite + Unpin + Resettable,
+    B: AsyncRead + AsyncWrite + Unpin + Resettable,
+{
+    match tokio::io::copy_bidirectional(&mut a, &mut b).await {
         Ok((c2t, t2c)) => PumpReport {
             client_to_target: c2t,
             target_to_client: t2c,
             reason: CloseReason::Graceful,
         },
         Err(e) => {
-            reset(&client);
-            reset(&target);
+            a.reset_half();
+            b.reset_half();
             let kind = e.kind();
             // IN-01: report the real termination cause — peer-driven abnormal
             // terminations keep ResetByPeer, everything else (TimedOut,
