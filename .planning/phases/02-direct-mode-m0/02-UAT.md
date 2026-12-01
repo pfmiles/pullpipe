@@ -1,9 +1,9 @@
 ---
-status: partial
+status: complete
 phase: 02-direct-mode-m0
 source: [02-VERIFICATION.md]
 started: 2026-10-26T09:30:00Z
-updated: 2026-12-01T02:15:48.728Z
+updated: 2026-12-01T03:08:49.992Z
 ---
 
 ## Current Test
@@ -14,9 +14,8 @@ updated: 2026-12-01T02:15:48.728Z
 
 ### 1. 3-OS CI 矩阵全绿(push 是用户自己的动作)
 expected: 每条腿绿;此树上的 19 个夹具从未在任何 runner 上运行过 — 这是唯一的权威运行路径(开发机 link 被 Xcode license 阻断,CI 尚未跑过)。覆盖 item 清单与 behavior_unverified_items 的 9 条真理。
-result: blocked
-blocked_by: prior-phase
-reason: "用户裁定:push 前置门 —— 本项不是代码 gap,不生成 fix plan。历史记录:pass 后经证据复核撤回(GitHub main 仍停留 91a7aee,38 个 phase-2 提交未推送,CI 从未在 phase-2 树运行)。push 后重跑 /gsd-verify-work 02 收口。"
+result: pass
+reported: "2026-12-01 用户授权代为 push(54 提交)。首轮 CI(46560373142)三 OS 暴露 t2_fin_vs_rst 真实跨平台夹具缺陷(非平台差异);修复(MSG_PEEK 留未读 ack 强制 RST + clippy)后第三轮 CI(46562297424,head eca7885)四 job 全绿:ubuntu/windows/macos check + musl-static success —— 3-OS 矩阵在 phase-2 树上全绿,t2_fin_vs_rst 三 OS 判决通过,9 条 behavior-unverified 真理取得权威运行证据。"
 
 ### 2. 修复并复审 CR-01(02-REVIEW-DISPOSITION.md,critical,open)
 expected: `TargetAddr::parse_str` 拒绝空主机(`:5432`、` :443`)并在 CLI 解析期 exit 2;02-SECURITY.md 的 T-2-01 缓解文本修正为与真实校验链一致;增加锁定该拒绝的测试用例。
@@ -48,18 +47,20 @@ reason: "Deferred follow-up: 全数 defer(推荐) — 5 项均为 M0 加固性�
 ## Summary
 
 total: 5
-passed: 3
+passed: 4
 issues: 0
 pending: 0
 skipped: 1
-blocked: 1
+blocked: 0
 
 ## Gaps
 
 - gap_id: G-02-1
   truth: "3-OS CI 矩阵(fmt → clippy -D warnings → cargo test --all-targets)在 phase-2 最终树上全绿"
-  status: failed
-  reason: "Blocked, not a code gap (user ruling 2026-12-01): push 是用户自己的动作,尚未发生(origin/HEAD 91a7aee)。历史:pass 后经证据复核撤回。阻塞项含 t2_fin_vs_rst 的 3-OS CI 唯一权威判决路径。"
+  status: resolved
+  reason: "2026-12-01 用户授权代为 push;修复 t2 夹具后 CI run 46562297424(head eca7885)四 job 全绿(ubuntu/windows/macos check + musl-static)。"
+  resolved_by: "CI run 46562297424 (head eca7885, 2026-12-01)"
+  resolved_at: "2026-12-01"
   severity: major
   test: 1
   artifacts: []
