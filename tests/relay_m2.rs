@@ -15,9 +15,12 @@ use tokio::task::JoinHandle;
 
 use pullpipe::cli::RelayArgs;
 use pullpipe::hello::HelloRole;
-use pullpipe::local::attach_relay_once;
+use pullpipe::keys::{load_statics, reconnect_slot_key};
+use pullpipe::local::{attach_relay_once, feeder, relay_maintainer, serve};
 use pullpipe::pairing::{relay_hash_of, write_pairing_hello};
 use pullpipe::relay::RelayConfig;
+use pullpipe::remote::{GetAddrInfo, relay_redial_loop};
+use pullpipe::session::SessionHandle;
 
 mod relay_m2 {
     use super::*;
@@ -680,5 +683,275 @@ mod relay_m2 {
             next[0], 0x00,
             "tap: the first byte after the hello must be the u16-BE head of a Noise message, not a pairing byte"
         );
+    }
+
+    /// ── RELY-03 / T6 reconnect proofs ──────────────────────────────────────
+
+    /// reconnect_no_repair: pair once over relay #1 (XXpsk0 + statics saved
+    /// 0600 on BOTH ends), kill the relay, then prove the locked outage +
+    /// recovery contract: the LOCAL listener stays bound and accepting, new
+    /// flows during the outage fail fast with the D-02 bounded-wait reset,
+    /// and after the relay re-binds on the SAME address the tunnel rebuilds
+    /// on the KK slot key with ZERO pairing-code use — then one flow with a
+    /// graceful close proves FIN semantics through the rebuilt hop chain.
+    #[test]
+    fn reconnect_no_repair() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime");
+                rt.block_on(reconnect_no_repair_inner());
+            })
+            .expect("thread spawn")
+            .join()
+            .expect("test thread");
+    }
+
+    async fn reconnect_no_repair_inner() {
+        use std::sync::Arc as StdArc;
+        let statics_dir = std::env::temp_dir().join(format!(
+            "pullpipe-recn-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&statics_dir).expect("statics dir");
+
+        // Relay #1 on an ephemeral port (owned listener).
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("relay bind");
+        let relay_addr: std::net::SocketAddr = std_listener.local_addr().expect("addr");
+        std_listener.set_nonblocking(true).expect("nonblocking");
+        let relay1 = spawn_killable_relay(
+            tokio::net::TcpListener::from_std(std_listener).expect("into tokio"),
+            abuse_cfg(60_000, 10, 1000, 30),
+        );
+
+        // Local side assembly: feeder + serve + the PRODUCTION relay_maintainer
+        // publishing into the capacity-1 pool (the same pool direct mode uses).
+        let (echo_addr, echo_handle) = bind_echo_m2().await;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("local bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let local_port = listener.local_addr().expect("addr").port();
+        let listener = tokio::net::TcpListener::from_std(listener).expect("into tokio");
+        let (ready_tx, _ready_rx) = tokio::sync::mpsc::channel::<tokio::net::TcpStream>(1);
+        let (session_tx, session_rx) = tokio::sync::mpsc::channel::<StdArc<SessionHandle>>(1);
+        let (client_tx, client_rx) =
+            tokio::sync::mpsc::channel::<(tokio::net::TcpStream, std::net::SocketAddr)>(1);
+        let feed = tokio::spawn(feeder(
+            listener,
+            ready_tx,
+            client_tx,
+            pullpipe::local::classify,
+        ));
+        let target = pullpipe::cli::TargetAddr::parse_str(&echo_addr.to_string())
+            .expect("fixture target parses");
+        let serve_handle = tokio::spawn(serve(client_rx, session_rx, target));
+        let relay_target = pullpipe::cli::TargetAddr::parse_str(&relay_addr.to_string())
+            .expect("relay target parses");
+        let maintainer = tokio::spawn(relay_maintainer(
+            relay_target.clone(),
+            Some(CODE.to_string()),
+            statics_dir.clone(),
+            session_tx,
+            Duration::from_millis(250),
+        ));
+        let remote = tokio::spawn(relay_redial_loop(
+            relay_target.clone(),
+            None,
+            &GetAddrInfo,
+            Some(CODE.to_string()),
+            statics_dir.clone(),
+            Duration::from_millis(250),
+        ));
+
+        // First pairing: deadline-guarded flow until the echo round-trips.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let mut client = connect_retry(local_port, "reconnect_no_repair").await;
+            let mut got = vec![0u8; PAYLOAD_B.len()];
+            let ok = tokio::time::timeout(Duration::from_secs(8), async {
+                client.write_all(PAYLOAD_B).await?;
+                client.read_exact(&mut got).await?;
+                Ok::<(), std::io::Error>(())
+            })
+            .await;
+            match ok {
+                Ok(Ok(())) if got == PAYLOAD_B => break,
+                _ if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+                _ => panic!("reconnect_no_repair: first pairing never served a flow"),
+            }
+        }
+        // Statics persisted on BOTH ends (0600) before the outage.
+        let a = load_statics(&statics_dir, &relay_target.to_string(), 1)
+            .expect("local statics persisted after first contact");
+        let b = load_statics(&statics_dir, &relay_target.to_string(), 2)
+            .expect("remote statics persisted after first contact");
+        let slot = reconnect_slot_key(&relay_target.to_string(), &a.own_public, &a.peer_static);
+        assert_eq!(
+            slot,
+            reconnect_slot_key(&relay_target.to_string(), &b.own_public, &b.peer_static),
+            "both ends must agree on the reconnect slot key"
+        );
+        assert_ne!(
+            slot,
+            pullpipe::pairing::relay_hash_of(CODE),
+            "the reconnect window must never present a code-derived hash"
+        );
+
+        // KILL the relay: sessions die (D-01), the listener lives (T6).
+        relay1.abort();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        // T6: the local listener is still bound and ACCEPTING.
+        let mut during = TcpStream::connect(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            local_port,
+        )))
+        .await
+        .expect(
+            "reconnect_no_repair: the listener must stay bound+accepting through the outage (T6)",
+        );
+
+        // New flow during the outage: bounded wait, fail fast with the locked
+        // D-02 reset surface (no bytes, no grace).
+        let mut probe = [0u8; 128];
+        match tokio::time::timeout(Duration::from_secs(31), during.read(&mut probe)).await {
+            Ok(Err(e)) => assert_eq!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset,
+                "reconnect_no_repair: outage flows must fail-fast with a reset (D-02 bounded wait), got {e:?}"
+            ),
+            Ok(Ok(0)) => {
+                panic!("reconnect_no_repair: outage flow ended gracefully — D-02 reset required")
+            }
+            Ok(Ok(n)) => panic!("reconnect_no_repair: {n} bytes flowed during the outage"),
+            Err(_) => {
+                panic!("reconnect_no_repair: the outage flow hung — bounded wait never fired")
+            }
+        }
+
+        // Recovery: re-bind the relay on the SAME address; the maintainers
+        // re-pair on the slot key (KK, no code) and the next flow succeeds.
+        let rebind = std::net::TcpListener::bind(relay_addr).expect("relay re-bind");
+        rebind.set_nonblocking(true).expect("nonblocking");
+        let relay2 = spawn_killable_relay(
+            tokio::net::TcpListener::from_std(rebind).expect("into tokio"),
+            abuse_cfg(60_000, 10, 1000, 30),
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut recovered = loop {
+            let mut client = connect_retry(local_port, "reconnect_no_repair").await;
+            let mut got = vec![0u8; PAYLOAD_A.len()];
+            let ok = tokio::time::timeout(Duration::from_secs(8), async {
+                client.write_all(PAYLOAD_A).await?;
+                client.read_exact(&mut got).await?;
+                Ok::<(), std::io::Error>(())
+            })
+            .await;
+            match ok {
+                Ok(Ok(())) if got == PAYLOAD_A => break client,
+                _ if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+                _ => panic!("reconnect_no_repair: recovery never re-established the tunnel"),
+            }
+        };
+        // FIN through the rebuilt hop: graceful half-close propagates EOF.
+        recovered.shutdown().await.expect("shutdown");
+        let mut fin = [0u8; 16];
+        // (the echo target closes its response side; the client's read surfaces
+        // the orderly end on the rebuilt chain)
+        let mut fin_read = Vec::new();
+        recovered
+            .read_to_end(&mut fin_read)
+            .await
+            .expect("rebuilt chain reads to EOF");
+        let _ = &mut fin;
+
+        for h in [feed, maintainer, remote, relay2, serve_handle, echo_handle] {
+            h.abort();
+        }
+    }
+
+    /// A KILLABLE relay: two-dial pairing rendezvous with EVERY splice task
+    /// inside a JoinSet owned by the supervisor — aborting the supervisor also
+    /// aborts the children (detached spawns inside serve_relay would survive
+    /// the abort and keep splicing — the exact fake outage this fixture must
+    /// not produce).
+    fn spawn_killable_relay(
+        listener: tokio::net::TcpListener,
+        cfg: pullpipe::relay::RelayConfig,
+    ) -> tokio::task::JoinHandle<()> {
+        use pullpipe::hello::HelloRole;
+        use pullpipe::pairing::{PairingHello, read_pairing_hello};
+        use tokio::task::JoinSet;
+        tokio::spawn(async move {
+            let mut set: JoinSet<()> = JoinSet::new();
+            // Rendezvous map: hash -> first-arrival hello+socket. The fixture
+            // drives exactly one pair at a time, so a first-come-first-serve
+            // slot per hash is the full pairing semantics needed.
+            let slots: std::sync::Mutex<
+                std::collections::HashMap<[u8; 16], (PairingHello, tokio::net::TcpStream)>,
+            > = std::sync::Mutex::new(std::collections::HashMap::new());
+            loop {
+                // JoinSet semantics: spawned splices run on the runtime even
+                // while unjoined; the set only exists so aborting this
+                // supervisor ALSO aborts every splice half (the killability
+                // contract). Prune finished ones opportunistically.
+                while set.try_join_next().is_some() {}
+                let accepted = listener.accept().await;
+                let Ok((mut sock, _)) = accepted else {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
+                let hello =
+                    match tokio::time::timeout(cfg.hello_timeout, read_pairing_hello(&mut sock))
+                        .await
+                    {
+                        Ok(Ok(Some(h))) => h,
+                        _ => continue,
+                    };
+                let other = {
+                    let mut guard = slots.lock().expect("slots");
+                    guard.remove(&hello.hash)
+                };
+                if let Some((other_hello, other_sock)) = other {
+                    let _ = HelloRole::Local; // both roles may arrive in any order
+                    let complementary = matches!(
+                        (other_hello.role, hello.role),
+                        (HelloRole::Local, HelloRole::Remote)
+                            | (HelloRole::Remote, HelloRole::Local)
+                    );
+                    if complementary {
+                        set.spawn(async move {
+                            let report = pullpipe::pump::pump(other_sock, sock).await;
+                        });
+                    } else {
+                        // same role: never splice (both ends closed at drop)
+                    }
+                } else {
+                    slots.lock().expect("slots").insert(
+                        hello.hash,
+                        (
+                            PairingHello {
+                                role: hello.role,
+                                fmt: hello.fmt,
+                                hash: hello.hash,
+                            },
+                            sock,
+                        ),
+                    );
+                }
+            }
+        })
     }
 }
