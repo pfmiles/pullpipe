@@ -714,7 +714,9 @@ mod tests {
         x.write_all(&8u16.to_be_bytes()).await.expect("frame head");
         x.write_all(&[0x42u8; 8]).await.expect("sub-tag body");
         drop(x);
-        let err = read_frame(&mut y).await.expect_err("sub-tag frame must be rejected");
+        let err = read_frame(&mut y)
+            .await
+            .expect_err("sub-tag frame must be rejected");
         assert!(
             err.to_string().contains("16..="),
             "the rejection must name the below-tag cause: {err}"

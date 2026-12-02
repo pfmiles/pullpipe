@@ -144,6 +144,17 @@ pub fn blake2_hex_name(relay: &str, slot: u8, tag: &str) -> String {
     hex
 }
 
+/// The SECRET file of a persisted bundle: the never-clobber boundary. Its
+/// presence is what separates a CORRUPT bundle (exists, invalid — saving can
+/// only fail, the operator removes it) from a MISSING one (fresh first
+/// contact, a save may create it).
+fn statics_secret_path(dir: &Path, relay: &str, slot: u8) -> PathBuf {
+    dir.join(format!(
+        "{}.sec",
+        blake2_hex_name(relay, slot, "own-secret")
+    ))
+}
+
 /// Persist the identity bundle 0600 (D-04-06): own keypair + peer static,
 /// three files (secret/public/peer) under keys/ with deterministic names —
 /// never clobbered silently via create_new on the SECRET; public/peer files
@@ -155,10 +166,7 @@ pub fn save_statics(dir: &Path, relay: &str, slot: u8, statics: &Statics) -> io:
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    let secret = dir.join(format!(
-        "{}.sec",
-        blake2_hex_name(relay, slot, "own-secret")
-    ));
+    let secret = statics_secret_path(dir, relay, slot);
     let public = dir.join(format!(
         "{}.pub",
         blake2_hex_name(relay, slot, "own-public")
@@ -202,10 +210,7 @@ fn write_0600(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// (naming the file) on missing material, wrong sizes, or non-owner-only
 /// permissions (Pitfall 3).
 pub fn load_statics(dir: &Path, relay: &str, slot: u8) -> io::Result<Statics> {
-    let secret = dir.join(format!(
-        "{}.sec",
-        blake2_hex_name(relay, slot, "own-secret")
-    ));
+    let secret = statics_secret_path(dir, relay, slot);
     let public = dir.join(format!(
         "{}.pub",
         blake2_hex_name(relay, slot, "own-public")
@@ -258,6 +263,39 @@ pub fn load_statics(dir: &Path, relay: &str, slot: u8) -> io::Result<Statics> {
         own_public,
         peer_static,
     })
+}
+
+/// What a persisted-bundle probe found (D-04-06 / R-04-02): a MISSING bundle
+/// is a genuine first contact and may be created by `save_statics`; a CORRUPT
+/// bundle exists but failed load validation — under the never-clobber
+/// `create_new` contract a save can only fail `AlreadyExists`, so callers
+/// serve the tunnel in ephemeral first-contact mode, suppress save attempts,
+/// and surface the file-removal remedy to the operator. The secret file is
+/// never auto-deleted or auto-overwritten.
+pub enum StaticsState {
+    /// A complete, valid bundle — reconnects run KK (RELY-03).
+    Loaded(Statics),
+    /// No bundle on disk — first contact; a save may create it.
+    Missing,
+    /// The secret exists but the bundle is invalid (wrong size, drifted
+    /// permissions, unreadable mate files): `secret` is the file to remove to
+    /// restore persisted reconnects, `detail` carries the load failure.
+    Corrupt { secret: PathBuf, detail: String },
+}
+
+/// Probe the persisted bundle for one attach, distinguishing corrupt from
+/// missing: only the SECRET's presence flips the classification — the exact
+/// file `create_new` protects when `save_statics` runs.
+pub fn probe_statics(dir: &Path, relay: &str, slot: u8) -> StaticsState {
+    let secret = statics_secret_path(dir, relay, slot);
+    match load_statics(dir, relay, slot) {
+        Ok(statics) => StaticsState::Loaded(statics),
+        Err(detail) if secret.exists() => StaticsState::Corrupt {
+            secret,
+            detail: detail.to_string(),
+        },
+        Err(_) => StaticsState::Missing,
+    }
 }
 
 /// RELY-03 reconnect slot key (RESOLVED — 04-02 Plan Phase Notes): the
@@ -381,5 +419,78 @@ mod tests {
             err.to_string().contains("32"),
             "the failure must name the size: {err}"
         );
+    }
+
+    /// R-04-02: the corruption path — a present-but-invalid bundle is
+    /// classified distinctly from a MISSING one, the corrupt notice names the
+    /// never-clobber boundary file, and the plan-locked contract holds: a
+    /// save over the corrupt secret fails AlreadyExists without touching the
+    /// file; only after operator removal does a clean save + load round-trip.
+    #[test]
+    fn probe_statics_distinguishes_missing_corrupt_loaded_and_never_clobbers() {
+        let dir = temp_dir();
+        let relay = "relay.example:9000";
+        // (1) MISSING: nothing on disk.
+        assert!(
+            matches!(probe_statics(&dir, relay, 1), StaticsState::Missing),
+            "an empty keys dir must probe Missing"
+        );
+        // (2) CORRUPT: a 31-byte secret that EXISTS — the same shape as
+        // R-04-02's example — must probe Corrupt (never Missing, which would
+        // send save attempts into the per-cycle AlreadyExists churn).
+        let secret = statics_secret_path(&dir, relay, 1);
+        fs::write(&secret, [0x5Cu8; 31]).expect("corrupt secret written");
+        #[cfg(unix)]
+        {
+            // Owner-only first: load_statics checks permissions before size.
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).expect("chmod");
+        }
+        match probe_statics(&dir, relay, 1) {
+            StaticsState::Corrupt {
+                secret: reported,
+                detail,
+            } => {
+                assert_eq!(reported, secret, "the notice must name the boundary file");
+                assert!(
+                    detail.contains("96"),
+                    "the notice must carry the size cause: {detail}"
+                );
+            }
+            _ => panic!("a present-but-invalid bundle must probe Corrupt"),
+        }
+        // (3) NEVER-CLOBBER: saving over the corrupt secret fails
+        // AlreadyExists and leaves the file byte-identical.
+        let fresh = Statics {
+            own_secret: [7u8; 32],
+            own_public: [8u8; 32],
+            peer_static: [9u8; 32],
+        };
+        let err = save_statics(&dir, relay, 1, &fresh)
+            .expect_err("the corrupt secret must never be overwritten");
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::AlreadyExists,
+            "save over a corrupt bundle must fail AlreadyExists, got {err}"
+        );
+        assert_eq!(
+            fs::read(&secret).expect("read back").len(),
+            31,
+            "the corrupt file must be untouched by the refused save"
+        );
+        // (4) Operator removal heals: a fresh save then probes Loaded with
+        // the exact material — the documented recovery path. (The refused
+        // save failed AT the secret open, so no pub/peer remnants exist —
+        // precisely the early AlreadyExists the suppression relies on.)
+        fs::remove_file(&secret).expect("operator removes the damaged file");
+        save_statics(&dir, relay, 1, &fresh).expect("clean save after removal");
+        match probe_statics(&dir, relay, 1) {
+            StaticsState::Loaded(loaded) => {
+                assert_eq!(loaded.own_secret, fresh.own_secret);
+                assert_eq!(loaded.own_public, fresh.own_public);
+                assert_eq!(loaded.peer_static, fresh.peer_static);
+            }
+            _ => panic!("a valid bundle must probe Loaded"),
+        }
     }
 }
