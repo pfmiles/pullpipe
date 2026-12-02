@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 04
 current_phase_name: Relay + Pairing + Crypto + Reconnect (M2)
 status: executing
-stopped_at: Completed 04-03-PLAN.md
-last_updated: "2026-12-02T14:12:25.344Z"
+stopped_at: Completed 04-04-PLAN.md
+last_updated: "2026-12-02T14:39:44.593Z"
 last_activity: 2026-12-02
 last_activity_desc: Phase 04 execution started
-state_head: b4a107bd513130062b41a049bda150777e606a00
+state_head: d1aa47ab14b5c5519b1c48ce8d396c57aad071fb
 progress:
   total_phases: 5
   completed_phases: 3
   total_plans: 15
-  completed_plans: 13
+  completed_plans: 14
 milestone_name: milestone
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-11-30)
 ## Current Position
 
 Phase: 04 (Relay + Pairing + Crypto + Reconnect (M2)) — EXECUTING
-Plan: 4 of 5
+Plan: 5 of 5
 Status: Ready to execute
 Last activity: 2026-12-02 — Phase 04 execution started
 
@@ -75,6 +75,7 @@ Progress: [██████░░░░] 60% · [░░░░░░░░░�
 | Phase 04 P01 | 64 min | 3 tasks | 10 files |
 | Phase 04 P02 | 20 min | 3 tasks | 3 files |
 | Phase 04 P03 | 45 min | 2 tasks | 11 files |
+| Phase 04 P04 | 60 min | 3 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -129,6 +130,12 @@ Recent decisions affecting current work:
 - [Phase 04]: keys_dir degrades to relative .config when XDG_CONFIG_HOME and HOME are both unset
 - [Phase 04]: NoopTransport + AnyTransport keep the session seam single-shaped under --no-encrypt
 - [Phase 04]: keys.rs is the single provider of direct-mode PSK bytes (04-01 bridge retired)
+- [Phase 04]: run() resolves the direct-mode keyfile lazily per mode; relay mode never touches it
+- [Phase 04]: in-process fixtures assemble production internals; run()'s ctrl_c arm cannot register under a test runtime
+- [Phase 04]: statics-writing call sites deferred to 04-05 (keys module + fixtures shipped here)
+- [Phase 04]: run() resolves the direct-mode keyfile lazily per mode; relay mode never touches it
+- [Phase 04]: in-process fixtures assemble production internals; run ctrl-c cannot register under a test runtime
+- [Phase 04]: statics-writing call sites deferred to 04-05; keys module and fixtures shipped here
 
 ### Pending Todos
 
@@ -154,6 +161,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-02T14:12:24.637Z
-Stopped at: Completed 04-03-PLAN.md
+Last session: 2026-12-02T14:39:33.113Z
+Stopped at: Completed 04-04-PLAN.md
 Resume file: None
