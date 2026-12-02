@@ -3,26 +3,30 @@ phase: 02
 review: 02-REVIEW.md
 titles: json
 findings:
-  - id: WR-06
-    severity: warning
-    disposition: open
-    title: "Stale pooled ready connection (abandoned by the remote's 15 s hello timeout) poisons the capacity-1 ready pool — the first client after an idle gets a spurious, silent ConnectionReset while the remote is healthy and re-dialing"
-  - id: WR-07
-    severity: warning
-    disposition: open
-    title: "`resolver.resolve()` is unbounded — a stalling DNS resolution breaks the D-05 2 s redial rhythm and defeats the `--dial-timeout` bound that covers the connect right after it"
-  - id: IN-03
-    severity: info
-    disposition: open
-    title: "Target-stage failures are double-reported — two INFO lines per failed attempt (D-05 prescribes one), and the resolve-failure line mislabels itself as a dial failure"
-  - id: IN-04
-    severity: info
-    disposition: open
-    title: "The pump error arm hard-codes 0→0 byte counts, so the D-06 close line can report \"0 → 0 bytes\" after real traffic flowed"
   - id: IN-05
     severity: info
     disposition: open
     title: "Legacy numeric-shorthand hosts still resolve to loopback/unspecified addresses — the residual half of CR-01's typo surface remains open"
+  - id: WR-06
+    severity: warning
+    disposition: fixed
+    title: "Stale pooled ready connection (abandoned by the remote's 15 s hello timeout) poisons the capacity-1 ready pool — the first client after an idle gets a spurious, silent ConnectionReset while the remote is healthy and re-dialing"
+  - id: WR-07
+    severity: warning
+    disposition: fixed
+    title: "`resolver.resolve()` is unbounded — a stalling DNS resolution breaks the D-05 2 s redial rhythm and defeats the `--dial-timeout` bound that covers the connect right after it"
+  - id: IN-03
+    severity: info
+    disposition: fixed
+    title: "Target-stage failures are double-reported — two INFO lines per failed attempt (D-05 prescribes one), and the resolve-failure line mislabels itself as a dial failure"
+  - id: IN-04
+    severity: info
+    disposition: fixed
+    title: "The pump error arm hard-codes 0→0 byte counts, so the D-06 close line can report \"0 → 0 bytes\" after real traffic flowed"
+  - id: IN-06
+    severity: info
+    disposition: fixed
+    title: "The RST leg's core invariant is implicit — `peek`'s return count is never checked, so a hypothetical EOF-returning peek (`Ok(0)`) would silently skip the ack-wait"
   - id: CR-01
     severity: critical
     disposition: fixed
@@ -55,20 +59,22 @@ findings:
     severity: info
     disposition: fixed
     title: "`tests/direct_m0.rs:694-695`: blocking std `ToSocketAddrs` lookup inside the single-threaded async test runtime"
-open: 5
-total: 13
+open: 1
+total: 14
 recorded: 2026-11-30T14:47:34.200Z
+updated: 2026-12-02T08:24:00.000Z
 ---
 
 # Phase 02: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-06 | warning | open | - |
-| WR-07 | warning | open | - |
-| IN-03 | info | open | - |
-| IN-04 | info | open | - |
 | IN-05 | info | open | - |
+| WR-06 | warning | fixed | resolved in Phase 3 (carried via bb1f47f → plan 03-03-03 stale-session kill; M1 durable session removed the capacity-1 ready pool) |
+| WR-07 | warning | fixed | fixed in 9de82c4 (`resolver.resolve()` now under the WR-07 timeout budget); re-verified this pass (src/remote.rs) |
+| IN-03 | info | fixed | fixed in 9de82c4 (single-line failure report); re-verified this pass (src/remote.rs) |
+| IN-04 | info | fixed | fixed in 9de82c4 (honest close accounting); re-verified this pass |
+| IN-06 | info | fixed | fixed in 9de82c4 — peek-count assert `assert_eq!(n, 1)` at tests/pump_m0.rs:150-153; re-verified this pass |
 | CR-01 | critical | fixed | 02-REVIEW-FIX.md (not in the current review) |
 | WR-01 | warning | fixed | 02-REVIEW-FIX.md (not in the current review) |
 | WR-02 | warning | fixed | 02-REVIEW-FIX.md (not in the current review) |
