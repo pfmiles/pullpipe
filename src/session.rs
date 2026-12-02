@@ -122,12 +122,22 @@ fn session_lost(what: &str) -> io::Error {
 }
 
 /// D-05 liveness-counting wrapper installed BEFORE `Connection::new` so every
-/// byte the connection reads or flushes — data, window updates, PING/PONG
-/// frames included — refreshes the shared stamp (RESEARCH Pattern 4: any
-/// direction counts, because pongs are not otherwise observable).
+/// byte the connection actually moves — inbound reads, and outbound writes
+/// whose flush real egress latched — data, window updates, PING/PONG frames
+/// included — refreshes the shared stamp (RESEARCH Pattern 4: any direction
+/// counts, because pongs are not otherwise observable). An idle poll that
+/// flushes nothing must NOT refresh the stamp: yamux's `Active::poll` flushes
+/// the socket on every poll, so stamping in `poll_flush` alone would make the
+/// freshness stamp self-refresh on the drive tick instead of tracking
+/// wire-borne traffic (D-05's literal any-direction-traffic reading) and
+/// would keep a dead parked handle reading fresh for
+/// ~`dead_after − hb_interval` after its last real byte.
 struct CountingIo<S> {
     inner: S,
     last_activity: Arc<AtomicU64>,
+    /// Latched by `poll_write` on `Ok(n > 0)`; consumed by `poll_flush` — the
+    /// outbound stamp lands only when real egress reached the socket.
+    wrote_bytes: bool,
 }
 
 impl<S: FAsyncRead + Unpin> FAsyncRead for CountingIo<S> {
@@ -154,15 +164,27 @@ impl<S: FAsyncWrite + Unpin> FAsyncWrite for CountingIo<S> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
+        // Latch real egress: the stamp itself is written at flush time (the
+        // byte counts are not visible there; the latch carries the evidence).
+        let poll = Pin::new(&mut self.inner).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = &poll {
+            if *n > 0 {
+                self.wrote_bytes = true;
+            }
+        }
+        poll
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match Pin::new(&mut self.inner).poll_flush(cx) {
             Poll::Ready(Ok(())) => {
-                // Outbound traffic (our own PINGs included) refreshes liveness
-                // too — D-05's "any direction".
-                self.last_activity.store(stamp_now(), Ordering::Relaxed);
+                // Only egress actually written this poll cycle refreshes
+                // liveness (D-05's "any direction") — an empty flush (yamux
+                // polls its socket every drive wake) must never self-refresh.
+                if self.wrote_bytes {
+                    self.last_activity.store(stamp_now(), Ordering::Relaxed);
+                    self.wrote_bytes = false;
+                }
                 Poll::Ready(Ok(()))
             }
             other => other,
@@ -475,6 +497,7 @@ async fn drive_task(
     let counting = CountingIo {
         inner: plain,
         last_activity: last_activity.clone(),
+        wrote_bytes: false,
     };
     let mut conn = Connection::new(counting, cfg, mode);
     // Session-long custody of the control stream (KeepControl): held open for
