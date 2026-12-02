@@ -236,11 +236,14 @@ async fn spike_yamux_reset_writezero() {
     );
 }
 
-/// D-08 as a machine-checked manifest invariant across the M1 promotion: the
-/// spike-validated transport pins (yamux/futures/tokio-util) are main
-/// dependencies at the IDENTICAL `=x.y.z` pins — version churn is forbidden —
-/// and snow stays [dev-dependencies]-only, so the release binary can never
-/// link Phase-4 crypto without a second, equally deliberate promotion.
+/// D-08 as a machine-checked manifest invariant across the M1 + Phase-4
+/// promotions: the spike-validated transport pins (yamux/futures/tokio-util)
+/// are main dependencies at the IDENTICAL `=x.y.z` pins — version churn is
+/// forbidden — and snow moved dev→main at its identical `=0.10.0` pin in the
+/// deliberate D-04-08 promotion (04-01 PLAN PART A, commit 723e5e6; production
+/// crypto in src/crypto.rs links it now). Snow must live ONLY in
+/// [dependencies] at that pin (one home per pin); the rest of the spike-only
+/// crates stay dev-dependencies so the release binary never links them.
 #[test]
 fn spike_deps_are_dev_only() {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
@@ -272,10 +275,27 @@ fn spike_deps_are_dev_only() {
             "{name} promotion drifted from its spike-validated pin {pin}"
         );
     }
-    assert!(
-        !deps.contains_key("snow"),
-        "snow leaked into [dependencies]; D-08 keeps the Phase-4 crypto dev-only"
-    );
+    // D-04-08 (04-01 deps promotion, commit 723e5e6): snow was spike-validated
+    // as a dev-dependency and is promoted dev→main at the identical =0.10.0
+    // pin — production crypto (src/crypto.rs) links it now. The pre-D-04-08
+    // guard inverted: after the deliberate promotion snow must be IN
+    // [dependencies] at the pin, and in no other table (one home per pin).
+    match deps.get("snow") {
+        Some(toml::Value::String(s)) => assert!(
+            s == "=0.10.0",
+            "snow promotion drifted from its spike-validated pin =0.10.0"
+        ),
+        Some(toml::Value::Table(t)) => {
+            let v = t.get("version").and_then(toml::Value::as_str).unwrap_or("");
+            assert!(
+                v.contains("=0.10.0"),
+                "snow promotion drifted from its spike-validated pin =0.10.0"
+            );
+        }
+        other => panic!(
+            "snow must be promoted into [dependencies] at =0.10.0 per D-04-08 (one home per pin): {other:?}"
+        ),
+    }
 
     let dev = doc
         .get("dev-dependencies")
@@ -288,8 +308,8 @@ fn spike_deps_are_dev_only() {
         );
     }
     assert!(
-        dev.contains_key("snow"),
-        "snow must be pinned in [dev-dependencies]"
+        !dev.contains_key("snow"),
+        "snow must move out of [dev-dependencies] after the D-04-08 promotion (one home per pin)"
     );
 }
 
