@@ -135,19 +135,18 @@ pub async fn session_acceptor(
         // handshake fails this dial closed (no plaintext fallback exists).
         // The handshake await is bounded (D-02 discipline): a silent dial must
         // consume at most one READY_WAIT of the acceptor loop, never stall it.
-        let wrapped = match tokio::time::timeout(READY_WAIT, handshake_xxpsk0(sock, &psk, true))
-            .await
-        {
-            Ok(Ok(stream)) => stream,
-            Ok(Err(e)) => {
-                tracing::info!("noise handshake with {peer} failed: {e}");
-                continue;
-            }
-            Err(_) => {
-                tracing::info!("noise handshake with {peer} timed out");
-                continue;
-            }
-        };
+        let wrapped =
+            match tokio::time::timeout(READY_WAIT, handshake_xxpsk0(sock, &psk, true)).await {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(e)) => {
+                    tracing::info!("noise handshake with {peer} failed: {e}");
+                    continue;
+                }
+                Err(_) => {
+                    tracing::info!("noise handshake with {peer} timed out");
+                    continue;
+                }
+            };
         let session = match session::accept_ready(
             wrapped,
             peer_addr,
@@ -155,12 +154,13 @@ pub async fn session_acceptor(
             SessionConfig::production(),
         )
         .await
-        {                Ok(session) => Arc::new(session),
-                Err(e) => {
-                    tracing::info!("session from {peer} failed: {e}");
-                    continue;
-                }
-            };
+        {
+            Ok(session) => Arc::new(session),
+            Err(e) => {
+                tracing::info!("session from {peer} failed: {e}");
+                continue;
+            }
+        };
         loop {
             tokio::select! {
                 biased;

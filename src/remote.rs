@@ -105,16 +105,20 @@ async fn establish_and_serve<R: TargetResolver>(
     // BOTH modes — so the remote side always answers as the RESPONDER. The
     // handshake joins the WR-02 ready-leg bound (the same 15 s ceiling as the
     // connect): a stalling peer can never freeze the fixed redial rhythm.
-    let wrapped = match tokio::time::timeout(READY_OP_TIMEOUT, handshake_xxpsk0(sock, psk, false))
-        .await
-    {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(e)) => anyhow::bail!("noise handshake with {local} failed: {e}"),
-        Err(_) => anyhow::bail!("noise handshake with {local} timed out"),
-    };
-    let session = session::establish(wrapped, peer, session::yamux_config(), SessionConfig::production())
-        .await
-        .map_err(|e| anyhow::anyhow!("session establishment with {local} failed: {e}"))?;
+    let wrapped =
+        match tokio::time::timeout(READY_OP_TIMEOUT, handshake_xxpsk0(sock, psk, false)).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(e)) => anyhow::bail!("noise handshake with {local} failed: {e}"),
+            Err(_) => anyhow::bail!("noise handshake with {local} timed out"),
+        };
+    let session = session::establish(
+        wrapped,
+        peer,
+        session::yamux_config(),
+        SessionConfig::production(),
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("session establishment with {local} failed: {e}"))?;
     while let Some(stream) = session.next_inbound_stream().await {
         let stream = session.wrap_inbound_stream(stream);
         // Task-per-stream (MUX-03): the per-flow pump spawned like the local
