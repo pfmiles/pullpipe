@@ -118,6 +118,59 @@ pub fn read_direct_psk(path: &Path) -> io::Result<Zeroizing<[u8; 32]>> {
     Ok(psk)
 }
 
+/// D-04-07 zero-config: the direct-mode keyfile is auto-generated with 0600
+/// permissions at the default path on first run (32 random bytes, OsRng);
+/// an EXISTING keyfile must be owner-only readable or the run fails loudly
+/// (Pitfall 3 — permission drift is never silently accepted). 04-03 extends
+/// the UX surface (--key-file override, --no-encrypt) over this same
+/// 32-byte raw-file contract.
+pub fn ensure_direct_keyfile() -> io::Result<std::path::PathBuf> {
+    use rand::RngCore;
+    let path = default_direct_key_path()?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    if !path.exists() {
+        let mut bytes = [0u8; 32];
+        rand::rng().fill_bytes(&mut bytes);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Created 0600 from the start — no umask-perms window (Pitfall 3).
+            opts.mode(0o600);
+        }
+        let mut key = opts.open(&path)?;
+        {
+            use std::io::Write;
+            key.write_all(&bytes)?;
+        }
+        return Ok(path);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "direct-mode keyfile {} is not owner-only (mode {mode:o}); \
+                     restrict it to 0600 before running",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    Ok(path)
+}
+
 /// Complete a `NOISE_XX_PSK0` handshake over `io` and hand back the framed
 /// transport wrapper. `initiator` picks the Noise role (D-04-04 role rule: the
 /// LOCAL role is the initiator in both modes; the TCP dialing/accepting side is

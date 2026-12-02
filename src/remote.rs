@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 use crate::cli::{RemoteArgs, TargetAddr};
 use crate::config::ConfigError;
-use crate::crypto::{default_direct_key_path, handshake_xxpsk0, read_direct_psk};
+use crate::crypto::{ensure_direct_keyfile, handshake_xxpsk0, read_direct_psk};
 use crate::hello::read_data_hello;
 use crate::pump::{CloseReason, configure_tcp, pump};
 use crate::session::{self, SessionConfig, SessionStream};
@@ -229,12 +229,13 @@ async fn run_flow(stream: SessionStream, target_sock: TcpStream, target_str: Str
 /// consumes.
 pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
     let dial_timeout = timeout_from_flag(args.dial_timeout);
-    // CRYP-04: encrypted by default — the direct-mode PSK comes from the
-    // 32-byte keyfile (04-03 completes auto-generation + the --key-file
-    // override; the raw-file contract is already the production shape).
+    // CRYP-04 / D-04-07: encrypted by default, zero-config — the direct-mode
+    // keyfile is auto-generated 0600 at the default path on first run (04-03
+    // adds the --key-file override and --no-encrypt escape hatch on the same
+    // 32-byte raw-file contract).
     let psk = {
-        let key_path = default_direct_key_path()
-            .map_err(|e| ConfigError::Runtime(format!("cannot resolve keyfile path: {e}")))?;
+        let key_path = ensure_direct_keyfile()
+            .map_err(|e| ConfigError::Runtime(format!("cannot ensure keyfile: {e}")))?;
         read_direct_psk(&key_path).map_err(|e| {
             ConfigError::Runtime(format!(
                 "cannot read direct-mode keyfile {}: {e}",

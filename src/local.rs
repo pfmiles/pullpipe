@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::cli::TargetAddr;
 use crate::config::{Config, ConfigError};
-use crate::crypto::{default_direct_key_path, handshake_xxpsk0, read_direct_psk};
+use crate::crypto::{ensure_direct_keyfile, handshake_xxpsk0, read_direct_psk};
 use crate::hello::write_data_hello;
 use crate::pump::{CloseReason, configure_tcp, pump, reset};
 use crate::session::{self, SessionConfig, SessionHandle};
@@ -291,12 +291,13 @@ pub async fn run(config: Config) -> Result<(), ConfigError> {
         .await
         .map_err(|e| ConfigError::Runtime(format!("failed to bind {}: {e}", mapping.listen)))?;
     tracing::info!("listening on {} -> {}", mapping.listen, mapping.target);
-    // CRYP-04: encrypted by default — the direct-mode PSK comes from the
-    // 32-byte keyfile (04-03 completes auto-generation + the --key-file
-    // override; the raw-file contract is already the production shape).
+    // CRYP-04 / D-04-07: encrypted by default, zero-config — the direct-mode
+    // keyfile is auto-generated 0600 at the default path on first run (the
+    // bind + SEC warning above keep their precedence; 04-03 adds the
+    // --key-file override and --no-encrypt escape hatch on the same contract).
     let psk = {
-        let key_path = default_direct_key_path()
-            .map_err(|e| ConfigError::Runtime(format!("cannot resolve keyfile path: {e}")))?;
+        let key_path = ensure_direct_keyfile()
+            .map_err(|e| ConfigError::Runtime(format!("cannot ensure keyfile: {e}")))?;
         read_direct_psk(&key_path).map_err(|e| {
             ConfigError::Runtime(format!(
                 "cannot read direct-mode keyfile {}: {e}",
