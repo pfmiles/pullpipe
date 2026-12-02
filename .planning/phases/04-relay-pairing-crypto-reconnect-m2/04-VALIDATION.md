@@ -36,22 +36,24 @@ created: "2026-12-02"
 
 ## Per-Task Verification Map
 
-*(Task rows are seeded to match the final PLAN.md task IDs; see `04-01-PLAN.md`…`04-0N-PLAN.md`.)*
+*(Task rows seeded to match the final PLAN.md task IDs; see `04-01-PLAN.md`…`04-05-PLAN.md`.)*
 
 | Task ID | Plan | Wave | Requirement | Threat Ref | Secure Behavior | Test Type | Automated Command | File Exists | Status |
 |---------|------|------|-------------|------------|-----------------|-----------|-------------------|-------------|--------|
-| 04-01-01 | 01 | 1 | CRYP-01/CRYP-04 | T-4-02 / T-4-08 | deps promoted/added at exact pins; snow main; new crypto modules compile; suite byte-green | unit | `cargo check --offline` | ✅ | ⬜ pending |
-| 04-01-02 | 01 | 1 | CRYP-01 | T-4-01 | Noise transport wrapper: tokio AsyncRead/Write over TransportState; session seam generalized; Tcp truth stays with socket owner | unit | `cargo test --offline` | ✅ | ⬜ pending |
-| 04-01-03 | 01 | 1 | CRYP-03/CRYP-04 | T-4-05 | keyfiles 0600, auto-generated 32 B; XXpsk0 direct-mode envelope encrypted by default | unit | `cargo test --offline` | ❌ W0 | ⬜ pending |
-| 04-02-01 | 02 | 2 | RELY-01 | T-4-04 | relay pairing registry: parse-before-allocate hello, hash-only slots, constant-time match | unit | `cargo test relay_hello_codec -- --nocapture` | ❌ W0 | ⬜ pending |
-| 04-02-02 | 02 | 2 | RELY-01/RELY-02 | T-4-07 | splice on match (single-use), identical rejection frame+delay on every failure arm, TTL/per-IP caps | integration | `cargo test --test relay_m2 pairing_e2e -- --nocapture` | ❌ W0 | ⬜ pending |
-| 04-02-03 | 02 | 2 | RELY-01 | T-4-01 | structural dumbness gate: relay.rs imports no crypto/dial tokens (in-test guard + ci.yml grep) | unit + CI | `cargo test relay_stays_dumb -- --nocapture` | ❌ W0 | ⬜ pending |
-| 04-03-01 | 03 | 2 | CRYP-02/RELY-02 | T-4-03 | pair-code subcommand + --pair-code/env/TOML wiring; argon2id PSK; wrong-code fixture fails both ends | integration | `cargo test --test relay_m2 wrong_code_no_tunnel -- --nocapture` | ❌ W0 | ⬜ pending |
-| 04-03-02 | 03 | 2 | CRYP-01 | T-4-02 | XXpsk0 first contact through the relay; relay sees ciphertext only | integration | `cargo test --test relay_m2 e2e_encrypted_roundtrip -- --nocapture` | ❌ W0 | ⬜ pending |
-| 04-03-03 | 03 | 2 | CRYP-03 | T-4-05 | persisted statics exchanged; keyfiles 0600 both ends | integration | `cargo test --test noise_m2 keyfile_perms_0600 -- --nocapture` | ❌ W0 | ⬜ pending |
-| 04-04-01 | 04 | 3 | RELY-03 | T-4-06 | local maintainer feeds ready pool; remote redials relay at D-05 2 s; listener survives outage | integration | `cargo test --test relay_m2 reconnect_no_repair -- --nocapture` | ❌ W0 | ⬜ pending |
-| 04-04-02 | 04 | 3 | RELY-03/CRYP-01 | T-4-02 | KK reconnect on persisted statics, no re-pairing; fail-fast + clear error during outage | integration | `cargo test --test relay_m2 kk_reconnect -- --nocapture` | ❌ W0 | ⬜ pending |
-| 04-04-03 | 04 | 3 | CRYP-04/RELY-01 | T-4-01 | T1–T5 re-verified through the relay hop; direct_m0/mux_m1 re-plumbed with keyfile provisioning | integration | `cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check` | ✅ | ⬜ pending |
+| 04-01-01 | 01 | 1 | CRYP-01/CRYP-04 | T-4-01/T-4-08 | deps promoted at exact pins; Noise wrapper + pairing codec + KDF; session seam generalized; socket ops leave session.rs | unit | `cargo check --offline` | ✅ | ⬜ pending |
+| 04-01-02 | 01 | 1 | CRYP-01 | T-4-01 | XXpsk0 direct-mode round trip over the production seams (initiator=local rule); pump/mux stay green untouched | integration | `cargo test --test direct_m0 echo_pipe -- --nocapture` | ✅ | ⬜ pending |
+| 04-01-03 | 01 | 1 | CRYP-01/CRYP-04 | T-4-08 | wrapper 65535-boundary, half-close, wrong-PSK + truncated handshake fail closed; KDF determinism; full direct_m0 suite | unit/integration | `cargo test --offline crypto::` | ❌ W0 | ⬜ pending |
+| 04-02-01 | 02 | 2 | RELY-01 | T-4-04 | pairing registry parse-before-allocate, hash-only, role-complementary single-use splice via the pump | integration | `cargo test --test relay_m2 relay_splice -- --nocapture` | ❌ W0 | ⬜ pending |
+| 04-02-02 | 02 | 2 | RELY-02 | T-4-07 | TTL/4-per-IP/10-per-min caps, identical byte+delay rejection on every failure arm, subtle constant-time | integration | `cargo test --test relay_m2 -- --nocapture` | ❌ W0 | ⬜ pending |
+| 04-02-03 | 02 | 2 | RELY-01 | T-4-01 | structural dumbness: in-test relay self-scan + ci.yml grep gate (no crypto/dial needles) | unit + CI | `cargo test relay_stays_dumb -- --nocapture` | ❌ W0 | ⬜ pending |
+| 04-03-01 | 03 | 2 | CRYP-02/RELY-02 | T-4-03 | pair-code subcommand (unbiased 8-digit), --pair-code/env/TOML strict validation, arg locks | unit | `cargo test --test cli_surface` | ✅ | ⬜ pending |
+| 04-03-02 | 03 | 2 | CRYP-03/CRYP-04 | T-4-05 | keyfile XDG resolution, 0600 create-new auto-gen, owner-only load failure, --key-file/--no-encrypt | unit | `cargo test --offline keys::` | ❌ W0 | ⬜ pending |
+| 04-04-01 | 04 | 3 | CRYP-02 | T-4-02 | argon2id PSK + relay hash wiring; hello flush before first Noise byte; initiator/responder roles | integration | `cargo test --offline pairing::` | ✅ | ⬜ pending |
+| 04-04-02 | 04 | 3 | CRYP-01/CRYP-02 | T-4-02 | encrypted round trip through the spliced relay; wrong code fails both ends; splice-first-byte tap law | integration | `cargo test --test relay_m2 e2e_encrypted_roundtrip -- --nocapture` | ❌ W0 | ⬜ pending |
+| 04-04-03 | 04 | 3 | CRYP-03 | T-4-05 | persisted statics 0600 both ends; 2-message KK primitive + wrong-static failure leg | integration | `cargo test --test noise_m2 -- --nocapture` | ❌ W0 | ⬜ pending |
+| 04-05-01 | 05 | 4 | RELY-03 | T-4-06 | local maintainer caches to the capacity-1 ready pool; remote per-retry KK on the fixed 2 s rhythm | integration | `cargo test --test direct_m0` (regression) | ✅ | ⬜ pending |
+| 04-05-02 | 05 | 4 | RELY-03/CRYP-01 | T-4-07 | reconnect without re-pairing; listener survives; fail-fast + clear error; T1–T5 through the relay hop | integration | `cargo test --test relay_m2 reconnect_no_repair -- --nocapture` | ❌ W0 | ⬜ pending |
+| 04-05-03 | 05 | 4 | CRYP-04/RELY-01 | T-4-01 | phase gate: full suite + lint/fmt parity + RELY-01 CI step; 3-OS CI authoritative | integration | `cargo test && echo SUITE-GREEN` | ✅ | ⬜ pending |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 

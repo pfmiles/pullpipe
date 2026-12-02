@@ -307,11 +307,9 @@ let code: u32 = rand::rng().random_range(0..100_000_000); // rejection-sampled, 
 
 **If this table is empty:** n/a (three low-risk assumptions above; none gate the locked decisions).
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **Reconnect matching key (RECONCILED — recorded as planner decision, Pitfall 6):** the CONTEXT locks "relay matches code hashes" AND "reconnect without re-pairing" but does not name the reconnect-key derivation. Resolution: reconnect slot key = `blake2b-256(relay_addr ‖ own_static ‖ peer_static)[..16]`, computed by both ends from persisted keyfiles; first pairing = `blake2b-256(code)[..16]`. Relay logic identical for both.
-   - What we know: both statics exist on both ends after first pairing; both ends know the relay address; the relay must stay hash-only.
-   - Recommendation: adopt verbatim; single-use/TTL/throttle apply to both key kinds identically.
+1. **RESOLVED — Reconnect matching key (Pitfall 6 reconciliation, recorded as planner decision):** the CONTEXT locks "relay matches code hashes" AND "reconnect without re-pairing" but does not name the reconnect-key derivation. Resolution: reconnect slot key = `blake2b-256(relay_addr ‖ own_static ‖ peer_static)[..16]`, computed by both ends from persisted keyfiles; first pairing = `blake2b-256(code)[..16]`. Relay logic identical for both (recorded in 04-02-PLAN.md Phase Notes).
 
 ## Environment Availability
 
