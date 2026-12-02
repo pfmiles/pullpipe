@@ -5,7 +5,8 @@ titles: json
 findings:
   - id: IN-05
     severity: info
-    disposition: open
+    disposition: fixed
+    resolved: "fixed in b549a23 (post-close closure, Phase 4): TargetAddr::parse_str rejects all-digit / dotted / 0x-hex shorthand hosts before any dial; cli_surface leg target_numeric_shorthand_rejected locks 8888:5432, 0:5432, 2130706433:5432, 127.1:5432, 0x7f000001:5432 rejection plus 192.168.1.20:5432, 127.0.0.1:80, [::1]:5432, v246:5432 acceptance and the CLI exit-2 leg"
     title: "Legacy numeric-shorthand hosts still resolve to loopback/unspecified addresses — the residual half of CR-01's typo surface remains open"
   - id: WR-06
     severity: warning
@@ -59,17 +60,17 @@ findings:
     severity: info
     disposition: fixed
     title: "`tests/direct_m0.rs:694-695`: blocking std `ToSocketAddrs` lookup inside the single-threaded async test runtime"
-open: 1
+open: 0
 total: 14
 recorded: 2026-11-30T14:47:34.200Z
-updated: 2026-12-02T08:24:00.000Z
+updated: 2026-12-02T16:40:00.000Z
 ---
 
 # Phase 02: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| IN-05 | info | open | - |
+| IN-05 | info | fixed | b549a23 — parse_str rejects numeric-shorthand hosts; cli_surface leg target_numeric_shorthand_rejected locks it |
 | WR-06 | warning | fixed | resolved in Phase 3 (carried via bb1f47f → plan 03-03-03 stale-session kill; M1 durable session removed the capacity-1 ready pool) |
 | WR-07 | warning | fixed | fixed in 9de82c4 (`resolver.resolve()` now under the WR-07 timeout budget); re-verified this pass (src/remote.rs) |
 | IN-03 | info | fixed | fixed in 9de82c4 (single-line failure report); re-verified this pass (src/remote.rs) |

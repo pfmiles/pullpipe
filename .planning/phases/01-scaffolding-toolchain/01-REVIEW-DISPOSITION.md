@@ -13,7 +13,8 @@ findings:
     title: "Unbounded DNS resolution inside the re-dial attempt breaks the D-05 2 s rhythm and leaves a paired client hanging with no reset"
   - id: IN-06
     severity: info
-    disposition: open
+    disposition: fixed
+    resolved: "fixed in b549a23 (post-close closure, Phase 4): TargetAddr::parse_str rejects all-digit / dotted / 0x-hex shorthand hosts before any dial; cli_surface leg target_numeric_shorthand_rejected locks 8888:5432, 0:5432, 2130706433:5432, 127.1:5432, 0x7f000001:5432 rejection plus 192.168.1.20:5432, 127.0.0.1:80, [::1]:5432, v246:5432 acceptance and the CLI exit-2 leg"
     title: "Numeric-shorthand hosts still pass TargetAddr::parse_str — the deferred optional clause of the phase-2 CR-01 fix"
   - id: IN-07
     severity: info
@@ -55,7 +56,7 @@ findings:
     severity: info
     disposition: open
     title: "`never_loop` seams are plan-mandated Phase-2 groundwork"
-open: 13
+open: 12
 total: 13
 recorded: 2026-11-30T10:07:42Z
 ---
@@ -66,7 +67,7 @@ recorded: 2026-11-30T10:07:42Z
 |---------|----------|-------------|--------|
 | WR-04 | warning | open | - |
 | WR-05 | warning | open | - |
-| IN-06 | info | open | - |
+| IN-06 | info | fixed | b549a23 — parse_str rejects numeric-shorthand hosts; cli_surface leg target_numeric_shorthand_rejected locks it |
 | IN-07 | info | open | - |
 | IN-08 | info | open | - |
 | WR-01 | warning | open | - (not in the current review) |
