@@ -194,7 +194,7 @@ None - no external service configuration required.
 ## Next Phase Readiness
 - Ready for 04-02: the relay reads pairing hellos via `read_pairing_hello`, matches on `relay_hash_of` — both proven here
 - Ready for 04-04: `NoiseTransport` + `handshake_xxpsk0` carry the relay-mode envelope; `NOISE_KK` constant already exported
-- 04-03 keys.rs UX (keyfile auto-generation, `--key-file`, `--no-encrypt`) builds on the `read_direct_psk`/`default_direct_key_path` contract
+- 04-03 keys.rs UX (`--key-file` override, `--no-encrypt` escape hatch, keys.rs module organization) builds on the `ensure_direct_keyfile`/`read_direct_psk` contract (auto-generation landed here per D-04-07 zero-config)
 - 3-OS CI note for the phase gate: spawn-heavy suites remain CI-authoritative
 
 ---
