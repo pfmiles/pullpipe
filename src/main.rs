@@ -27,5 +27,6 @@ async fn run(cli: Cli) -> Result<(), ConfigError> {
         }
         Role::Remote(args) => pullpipe::remote::run(args).await,
         Role::Relay(args) => pullpipe::relay::run(args).await,
+        Role::PairCode(_) => pullpipe::pairing::run_pair_code(),
     }
 }

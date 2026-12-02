@@ -105,6 +105,19 @@ pub fn psk_from_code(code: &str) -> Zeroizing<[u8; 32]> {
     psk
 }
 
+/// D-04-09 / CRYP-02: print one fresh 8-digit pairing code grouped `1234-5678`.
+/// Unbiased generation: `rand::random_range` rejection-samples the full
+/// 0..100_000_000 space — never a modulo (modulo bias would favor low codes).
+/// The code string enters crypto ONLY through `psk_from_code` (single entry
+/// point discipline for the low-entropy material).
+pub fn run_pair_code() -> Result<(), crate::config::ConfigError> {
+    use rand::Rng;
+    let code: u32 = rand::rng().random_range(0..100_000_000);
+    let digits = format!("{code:08}");
+    println!("{}-{}", &digits[..4], &digits[4..]);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

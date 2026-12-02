@@ -1,7 +1,7 @@
 //! Mapping model (D-03: N-capable, single-mapping execution) and CLI/TOML resolution
 //! with the locked D-01/D-04 precedence.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
@@ -56,6 +56,9 @@ impl MappingSet {
 pub struct Config {
     pub mappings: MappingSet,
     pub allow_non_loopback: bool,
+    /// One-time pairing code for the local role (CRYP-02/D-04-09): CLI/env wins
+    /// over TOML (D-01 flags-replace-TOML), never absent-and-forgotten silently.
+    pub pair_code: Option<String>,
 }
 
 impl Config {
@@ -83,12 +86,14 @@ impl Config {
             return Ok(Config {
                 mappings: MappingSet(mappings),
                 allow_non_loopback: args.allow_non_loopback,
+                pair_code: args.pair_code.clone(),
             });
         }
-        Self::from_config_file(args.config.as_deref())
+        Self::from_config_file(args)
     }
 
-    fn from_config_file(explicit: Option<&Path>) -> Result<Config, ConfigError> {
+    fn from_config_file(args: &LocalArgs) -> Result<Config, ConfigError> {
+        let explicit = args.config.as_deref();
         let (path, is_explicit) = match explicit {
             Some(p) => (p.to_path_buf(), true),
             None => (default_config_path()?, false),
@@ -111,6 +116,15 @@ impl Config {
         let file: TomlConfig = toml::from_str(&raw).map_err(|e| {
             ConfigError::Usage(format!("invalid config file {}: {e}", path.display()))
         })?;
+        // CRYP-02: the TOML code rides the SAME strict 8-digit validation as
+        // the CLI/env surface — one parser, one error shape.
+        let pair_code =
+            match file.pair_code.clone() {
+                Some(code) => Some(crate::cli::parse_pair_code(&code).map_err(|e| {
+                    ConfigError::Usage(format!("config file {}: {e}", path.display()))
+                })?),
+                None => None,
+            };
         let mut mappings = Vec::with_capacity(file.mappings.len());
         for entry in file.mappings {
             let listen = entry.listen.parse::<SocketAddr>().map_err(|e| {
@@ -139,6 +153,8 @@ impl Config {
         Ok(Config {
             mappings: MappingSet(mappings),
             allow_non_loopback: file.allow_non_loopback,
+            // D-01 flags-replace-TOML: a CLI/env code wins over the file value.
+            pair_code: args.pair_code.clone().or(pair_code),
         })
     }
 }
@@ -152,6 +168,8 @@ struct TomlConfig {
     allow_non_loopback: bool,
     #[serde(default)]
     mappings: Vec<TomlMapping>,
+    #[serde(default)]
+    pair_code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -209,6 +227,7 @@ fn empty_args() -> LocalArgs {
         target: vec![],
         allow_non_loopback: false,
         config: None,
+        pair_code: None,
     }
 }
 

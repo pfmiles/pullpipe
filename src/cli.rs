@@ -86,6 +86,25 @@ pub enum Role {
         after_help = "EXAMPLES:\n  pullpipe relay --listen 0.0.0.0:9000 --allow-non-loopback\n\nSECURITY DEFAULTS:\n  - Binds default to loopback-only; use --allow-non-loopback to expose to other hosts.\n  - Ports below 1024 are rejected at startup."
     )]
     Relay(RelayArgs),
+    /// Print a fresh one-time pairing code (8 digits, grouped).
+    PairCode(PairCodeArgs),
+}
+
+/// No fields: `pullpipe pair-code` generates and prints one fresh code (D-04-09).
+#[derive(clap::Args)]
+pub struct PairCodeArgs {}
+
+/// D-04-09 / CRYP-02: the one-time pairing code is exactly 8 ASCII digits —
+/// validated at parse time on every input surface (CLI flag, env, TOML) so the
+/// low-entropy string only ever feeds the pairing KDF.
+pub fn parse_pair_code(s: &str) -> Result<String, String> {
+    if s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit()) {
+        Ok(s.to_string())
+    } else {
+        Err(format!(
+            "pairing code must be exactly 8 ASCII digits, got {s:?}"
+        ))
+    }
 }
 
 /// Maps a remote TCP service onto a local 127.0.0.1 port. (this doc line becomes --help text)
@@ -107,6 +126,14 @@ pub struct LocalArgs {
         help = "TOML config file (default ~/.config/pullpipe/config.toml)"
     )]
     pub config: Option<PathBuf>, // D-04 (requires clap `env` feature)
+    #[arg(
+        long,
+        env = "PULLPIPE_PAIR_CODE",
+        value_name = "CODE",
+        value_parser = parse_pair_code,
+        help = "One-time pairing code (from `pullpipe pair-code`; feeds the pairing KDF only)"
+    )]
+    pub pair_code: Option<String>, // CRYP-02: code enters crypto through the KDF only
 }
 
 /// Runs next to the service to expose; dials the target through the ready
@@ -124,6 +151,14 @@ pub struct RemoteArgs {
         help = "Dial timeout in seconds applied to remote target dials; 0 = no explicit timeout (OS default)"
     )]
     pub dial_timeout: u64,
+    #[arg(
+        long,
+        env = "PULLPIPE_PAIR_CODE",
+        value_name = "CODE",
+        value_parser = parse_pair_code,
+        help = "One-time pairing code (from `pullpipe pair-code`; feeds the pairing KDF only)"
+    )]
+    pub pair_code: Option<String>, // CRYP-02: code enters crypto through the KDF only
 }
 
 /// Runs the dumb relay that splices two encrypted tunnels together.

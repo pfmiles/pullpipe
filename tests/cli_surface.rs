@@ -212,7 +212,13 @@ mod cli_surface {
     fn pair_code_subcommand_prints_grouped_code() {
         // CRYP-02 / D-04-09: `pullpipe pair-code` prints one fresh 8-digit code
         // grouped 1234-5678 on stdout and exits 0.
-        let out = pullpipe().arg("pair-code").assert().success().get_output().stdout.clone();
+        let out = pullpipe()
+            .arg("pair-code")
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
         let out = String::from_utf8(out).expect("stdout utf8");
         let code = out.trim();
         assert_eq!(
@@ -226,7 +232,8 @@ mod cli_surface {
             "pair-code stdout must group the digits at position 5, got {code:?}"
         );
         assert!(
-            code.replace('-', "").bytes().all(|b| b.is_ascii_digit()) && code.replace('-', "").len() == 8,
+            code.replace('-', "").bytes().all(|b| b.is_ascii_digit())
+                && code.replace('-', "").len() == 8,
             "pair-code stdout must be exactly 8 digits, got {code:?}"
         );
     }
@@ -235,11 +242,21 @@ mod cli_surface {
     fn pair_code_flags_parse_on_both_roles() {
         // `--pair-code CODE` on both roles (help exits 0 once the flag exists)
         for (role, extra) in [
-            ("local", &["--listen", "127.0.0.1:54321", "--target", "db.internal:5432"][..]),
+            (
+                "local",
+                &[
+                    "--listen",
+                    "127.0.0.1:54321",
+                    "--target",
+                    "db.internal:5432",
+                ][..],
+            ),
             ("remote", &["--connect", "127.0.0.1:9000"][..]),
         ] {
             let mut cmd = pullpipe();
-            cmd.arg(role).args(extra).args(["--pair-code", "12345678", "--help"]);
+            cmd.arg(role)
+                .args(extra)
+                .args(["--pair-code", "12345678", "--help"]);
             cmd.assert().success();
         }
         // The env form PULLPIPE_PAIR_CODE also satisfies the code input.
@@ -256,13 +273,7 @@ mod cli_surface {
         // 2 and the stderr names the value-validation (the value_parser message).
         for bad in ["1234", "123456789", "1234567a", "1234-567"] {
             pullpipe()
-                .args([
-                    "remote",
-                    "--connect",
-                    "127.0.0.1:9000",
-                    "--pair-code",
-                    bad,
-                ])
+                .args(["remote", "--connect", "127.0.0.1:9000", "--pair-code", bad])
                 .assert()
                 .failure()
                 .code(2)
@@ -279,10 +290,16 @@ mod cli_surface {
         // local role; the strict schema must no longer reject it.
         let dir = std::env::temp_dir().join(format!("pullpipe-cli-fixture-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let path = dir.join(format!("pair-code-{}.toml", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let path = dir.join(format!(
+            "pair-code-{}.toml",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::write(
             &path,
-            "[[mappings]]\nlisten = \"127.0.0.1:5432\"\ntarget = \"db.internal:5432\"\npair_code = \"12345678\"\n",
+            "pair_code = \"12345678\"\n[[mappings]]\nlisten = \"127.0.0.1:5432\"\ntarget = \"db.internal:5432\"\n",
         )
         .expect("toml write");
         let args = pullpipe::cli::LocalArgs {
@@ -290,11 +307,44 @@ mod cli_surface {
             target: vec![],
             allow_non_loopback: false,
             config: Some(path.clone()),
+            pair_code: None,
         };
         let routed = pullpipe::config::Config::resolve(&args);
-        // RED shape: the strict TOML schema must accept pair_code (deny_unknown_fields
-        // currently rejects it); the Config surface assertions land with the GREEN.
         let parsed = routed.expect("TOML with pair_code must resolve for the local role");
+        assert_eq!(
+            parsed.pair_code.as_deref(),
+            Some("12345678"),
+            "Config.pair_code must carry the TOML value"
+        );
         assert!(!parsed.allow_non_loopback, "sanity: defaults untouched");
+
+        // Flags replace TOML (D-01): a CLI code wins over the file value.
+        let flag_args = pullpipe::cli::LocalArgs {
+            pair_code: Some("87654321".into()),
+            ..args
+        };
+        let flag_resolved = pullpipe::config::Config::resolve(&flag_args)
+            .expect("flags-path resolution must succeed");
+        assert_eq!(
+            flag_resolved.pair_code.as_deref(),
+            Some("87654321"),
+            "D-01: the --pair-code flag replaces the TOML pair_code"
+        );
+
+        // The strict schema still rejects unknown fields (deny_unknown_fields intact).
+        let bad = dir.join("bogus.toml");
+        std::fs::write(
+            &bad,
+            "[[mappings]]\nlisten = \"127.0.0.1:5432\"\ntarget = \"db.internal:5432\"\nunknown_field = true\n",
+        )
+        .expect("toml write");
+        let bad_args = pullpipe::cli::LocalArgs {
+            config: Some(bad),
+            ..flag_args
+        };
+        assert!(
+            pullpipe::config::Config::resolve(&bad_args).is_err(),
+            "deny_unknown_fields must still reject unknown TOML keys"
+        );
     }
 } // mod cli_surface

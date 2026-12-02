@@ -76,6 +76,7 @@ fn config(listen: &str, allow_non_loopback: bool) -> Config {
     Config {
         mappings: MappingSet(vec![mapping(listen)]),
         allow_non_loopback,
+        pair_code: None,
     }
 }
 
