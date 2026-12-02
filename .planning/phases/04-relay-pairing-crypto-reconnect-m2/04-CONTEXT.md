@@ -98,3 +98,7 @@ None from this discuss — the two explicit extension rails (QR display = OPS-11
 ### Claude's Discretion
 
 The operator pre-authorized this phase to run fully autonomously (2026-12-02): every hard-to-reverse question above would normally have been asked with a recommendation — under this delegation the recommendations are adopted as recorded, and all product/UX-adjacent shapes (subcommand name `pair-code`, flag names, grouping decoration, message wording) are planner/executor discretion. Exact constant values and message wording are planner-tunable unless a bullet above locks them.
+
+## Decisions
+
+- **D-04-EXEC-NOTE — checkpoint:decision registry (no-op run)** The five 04-xx PLANs authored zero `checkpoint:decision` gates (all costly items were pre-settled by the operator in this file, D-04-01..11). Execute-phase therefore recorded no D-04-XX checkpoint resolutions; the execution-level choices made under the operator's 2026-12-02 delegation (execution-level deferred scopes, fixture-harness adaptations, review dispositions) are recorded per-plan in each SUMMARY.md's Decisions/Deviations sections. No decision required operator judgement — the run never paused.
