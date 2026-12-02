@@ -54,12 +54,13 @@ mod direct_m0 {
     fn temp_keyfile() -> zeroize::Zeroizing<[u8; 32]> {
         static KEY_SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = KEY_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "pullpipe-direct-fixture-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("pullpipe-direct-fixture-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp keyfile dir must exist");
-        let path = dir.join(format!("pullpipe-direct-{}.key", std::process::id() as u64 + seq));
+        let path = dir.join(format!(
+            "pullpipe-direct-{}.key",
+            std::process::id() as u64 + seq
+        ));
         let mut bytes = [0u8; 32];
         for (i, b) in bytes.iter_mut().enumerate() {
             *b = (i as u8)

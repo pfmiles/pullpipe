@@ -74,7 +74,10 @@ mod mux_m1 {
         let path = dir.join(format!("pullpipe-mux-{}.key", seq));
         let mut bytes = [0u8; 32];
         for (i, b) in bytes.iter_mut().enumerate() {
-            *b = (i as u8).wrapping_mul(37).wrapping_add(seq as u8).wrapping_add(1);
+            *b = (i as u8)
+                .wrapping_mul(37)
+                .wrapping_add(seq as u8)
+                .wrapping_add(1);
         }
         std::fs::write(&path, bytes).expect("temp keyfile write must succeed");
         pullpipe::crypto::read_direct_psk(&path).expect("temp keyfile must hold 32 bytes")

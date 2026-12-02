@@ -116,7 +116,9 @@ mod tests {
         let (mut a, mut b) = tokio::io::duplex(PAIRING_HELLO_LEN);
         let h = *hash;
         let writer = tokio::spawn(async move {
-            write_pairing_hello(&mut a, role, &h).await.expect("write must succeed");
+            write_pairing_hello(&mut a, role, &h)
+                .await
+                .expect("write must succeed");
             a.shutdown().await.ok();
         });
         let read = read_pairing_hello(&mut b).await.expect("read must succeed");
@@ -149,10 +151,12 @@ mod tests {
         bad[5] = PAIRING_FMT_V1;
         bad[6..22].copy_from_slice(&relay_hash_of("12345678"));
         a.write_all(&bad).await.expect("write must succeed");
-        assert!(read_pairing_hello(&mut tokio::io::BufReader::new(b))
-            .await
-            .expect("read must succeed")
-            .is_none());
+        assert!(
+            read_pairing_hello(&mut tokio::io::BufReader::new(b))
+                .await
+                .expect("read must succeed")
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -165,10 +169,12 @@ mod tests {
             bad[5] = fmt_byte;
             bad[6..22].copy_from_slice(&relay_hash_of("12345678"));
             a.write_all(&bad).await.expect("write must succeed");
-            assert!(read_pairing_hello(&mut tokio::io::BufReader::new(b))
-                .await
-                .expect("read must succeed")
-                .is_none());
+            assert!(
+                read_pairing_hello(&mut tokio::io::BufReader::new(b))
+                    .await
+                    .expect("read must succeed")
+                    .is_none()
+            );
         }
     }
 

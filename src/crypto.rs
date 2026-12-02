@@ -145,9 +145,7 @@ where
     // slot-3 setting is rejected at handshake time with MissingPsk — RESEARCH
     // A1 resolved by the blessing unit test, not by trusting the assumption)
     .map_err(snow_err)?;
-    let keypair = builder
-        .generate_keypair()
-        .map_err(|e| snow_err(e))?; // OsRng inside
+    let keypair = builder.generate_keypair().map_err(snow_err)?; // OsRng inside
     let builder = builder
         .local_private_key(&keypair.private)
         .map_err(snow_err)?;
@@ -166,7 +164,7 @@ where
     } else {
         [false, true, false]
     };
-    for (idx, write_now) in turns.into_iter().enumerate() {
+    for write_now in turns {
         if write_now {
             let n = hs.write_message(&[], &mut out).map_err(snow_err)?;
             write_frame(&mut io, &out[..n]).await?;
@@ -252,8 +250,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> NoiseTransport<S> {
         self.out_cipher.clear();
         self.out_cipher.resize(2, 0);
         let start = self.out_cipher.len();
-        self.out_cipher
-            .resize(start + self.out_plain.len() + 16, 0);
+        self.out_cipher.resize(start + self.out_plain.len() + 16, 0);
         let n = self
             .state
             .write_message(&self.out_plain, &mut self.out_cipher[start..])
@@ -307,13 +304,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> NoiseTransport<S> {
                                 if !(1..=MAX_CIPHER).contains(&len) {
                                     return Err(io::Error::new(
                                         io::ErrorKind::InvalidData,
-                                        format!(
-                                            "noise frame length {len} outside the locked cap"
-                                        ),
+                                        format!("noise frame length {len} outside the locked cap"),
                                     ));
                                 }
                                 let body = vec![0u8; len]; // cap already enforced
-                                self.inbound = InFrame::Body { buf: body, filled: 0 };
+                                self.inbound = InFrame::Body {
+                                    buf: body,
+                                    filled: 0,
+                                };
                             }
                         }
                         Poll::Ready(Err(e)) => return Err(e),
@@ -444,13 +442,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for NoiseTransport<S> {
                 return Poll::Ready(Err(e));
             }
         }
-        loop {
-            match self.try_flush_cipher(cx) {
-                Ok(true) => {}
-                Ok(false) => return Poll::Pending,
-                Err(e) => return Poll::Ready(Err(e)),
-            }
-            return Pin::new(&mut self.inner).poll_flush(cx);
+        match self.try_flush_cipher(cx) {
+            Ok(true) => Pin::new(&mut self.inner).poll_flush(cx),
+            Ok(false) => Poll::Pending,
+            Err(e) => Poll::Ready(Err(e)),
         }
     }
 
@@ -460,14 +455,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for NoiseTransport<S> {
                 return Poll::Ready(Err(e));
             }
         }
-        loop {
-            match self.try_flush_cipher(cx) {
-                Ok(true) => {}
-                Ok(false) => return Poll::Pending,
-                Err(e) => return Poll::Ready(Err(e)),
-            }
-            // Half-close propagation (T1 chain): flush, then the underlay FIN.
-            return Pin::new(&mut self.inner).poll_shutdown(cx);
+        match self.try_flush_cipher(cx) {
+            Ok(true) => Pin::new(&mut self.inner).poll_shutdown(cx),
+            Ok(false) => Poll::Pending,
+            Err(e) => Poll::Ready(Err(e)),
         }
     }
 }
@@ -490,8 +481,10 @@ mod tests {
     async fn handshake_pair(
         pipsk: &[u8; 32],
         upsk: &[u8; 32],
-    ) -> io::Result<(NoiseTransport<tokio::io::DuplexStream>, NoiseTransport<tokio::io::DuplexStream>)>
-    {
+    ) -> io::Result<(
+        NoiseTransport<tokio::io::DuplexStream>,
+        NoiseTransport<tokio::io::DuplexStream>,
+    )> {
         let (a, b) = tokio::io::duplex(1 << 20);
         let (pa, pb) = (*pipsk, *upsk);
         let initiator = tokio::spawn(async move { handshake_xxpsk0(a, &pa, true).await });
@@ -504,7 +497,9 @@ mod tests {
     #[tokio::test]
     async fn noise_handshake_and_small_roundtrip_succeed() {
         let psk = test_psk();
-        let (mut i, mut r) = handshake_pair(&psk, &psk).await.expect("handshake must succeed");
+        let (mut i, mut r) = handshake_pair(&psk, &psk)
+            .await
+            .expect("handshake must succeed");
         let mut buf = [0u8; 32];
         i.write_all(b"hello encrypted world").await.expect("write");
         r.read_exact(&mut buf[..21]).await.expect("read");
@@ -522,18 +517,17 @@ mod tests {
         let (pa, pb) = (psk, other);
         let initiator = tokio::spawn(async move { handshake_xxpsk0(a, &pa, true).await });
         let responder = tokio::spawn(async move { handshake_xxpsk0(b, &pb, false).await });
-        let (i_res, r_res) = tokio::time::timeout(
-            Duration::from_secs(10),
-            async { tokio::join!(initiator, responder) },
-        )
+        let (i_res, r_res) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(initiator, responder)
+        })
         .await
         .expect("wrong-psk handshake must resolve promptly, not hang");
-        let i_err = i_res.expect("initiator task must not panic").expect_err(
-            "wrong-psk initiator must fail closed, never produce a transport state",
-        );
-        let r_err = r_res.expect("responder task must not panic").expect_err(
-            "wrong-psk responder must fail closed, never produce a transport state",
-        );
+        let i_err = i_res
+            .expect("initiator task must not panic")
+            .expect_err("wrong-psk initiator must fail closed, never produce a transport state");
+        let r_err = r_res
+            .expect("responder task must not panic")
+            .expect_err("wrong-psk responder must fail closed, never produce a transport state");
         let diag = format!("{i_err:?} {r_err:?}");
         assert!(
             diag.contains("noise"),
@@ -544,10 +538,12 @@ mod tests {
     #[tokio::test]
     async fn truncated_handshake_errors_without_panic() {
         let psk = test_psk();
-        let (mut a, mut b) = tokio::io::duplex(1 << 16);
+        let (mut a, b) = tokio::io::duplex(1 << 16);
         // Send a VALID u16 length header claiming 32 bytes, then only 16.
         a.write_all(&32u16.to_be_bytes()).await.expect("frame head");
-        a.write_all(&[0x5Cu8; 16]).await.expect("partial frame body");
+        a.write_all(&[0x5Cu8; 16])
+            .await
+            .expect("partial frame body");
         drop(a); // EOF mid-frame
         let out = handshake_xxpsk0(b, &psk, false).await;
         assert!(
@@ -573,7 +569,7 @@ mod tests {
         let psk = test_psk();
         let (i, r) = handshake_pair(&psk, &psk).await.expect("handshake");
         let payload = vec![0xA7u8; 150_000]; // spans > 2 full message chunks
-        let (tx, rx) = tokio::join!(
+        tokio::join!(
             async {
                 let mut i = i;
                 i.write_all(&payload).await.expect("large write");
@@ -586,8 +582,6 @@ mod tests {
                 assert_eq!(out, payload);
             }
         );
-        tx;
-        rx;
     }
 
     #[tokio::test]
@@ -606,9 +600,11 @@ mod tests {
             let mut out = vec![0u8; 1000 * 50];
             r.read_exact(&mut out).await.expect("read all");
             for k in 0..50u8 {
-                assert!(out[k as usize * 1000..(k as usize + 1) * 1000]
-                    .iter()
-                    .all(|&b| b == k));
+                assert!(
+                    out[k as usize * 1000..(k as usize + 1) * 1000]
+                        .iter()
+                        .all(|&b| b == k)
+                );
             }
         };
         tokio::join!(a_writes, b_reads);
