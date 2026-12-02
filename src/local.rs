@@ -111,7 +111,7 @@ pub async fn feeder(
 /// (fixed-rhythm redial) dial. The pooled send parks on the bounded channel
 /// (bounded mpsc + pause, Shared Pattern 7); the death wake is the drive
 /// task's watch, not a busy poll.
-
+///
 /// WR-02-shaped bound for the one-shot relay attach: connect + hello + the
 /// XXpsk0 initiator all finish inside this window or the attach fails cleanly.
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
