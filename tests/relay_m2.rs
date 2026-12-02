@@ -101,7 +101,9 @@ mod relay_m2 {
     /// Present a hello and return the framed connection.
     async fn present(port: u16, role: HelloRole, hash: &[u8; 16], name: &str) -> TcpStream {
         let mut sock = connect_retry(port, name).await;
-        write_pairing_hello(&mut sock, role, hash).await.expect("hello write");
+        write_pairing_hello(&mut sock, role, hash)
+            .await
+            .expect("hello write");
         sock
     }
 
@@ -255,12 +257,12 @@ mod relay_m2 {
     /// Spawn `serve_relay` over a fixture-owned listener (no bind race — the
     /// listener is bound before the relay starts).
     fn spawn_serve_relay(cfg: RelayConfig) -> (tokio::task::JoinHandle<()>, u16) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")
-            .expect("ephemeral bind must succeed");
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral bind must succeed");
         listener.set_nonblocking(true).expect("nonblocking mode");
         let port = listener.local_addr().expect("local addr").port();
-        let listener = tokio::net::TcpListener::from_std(listener)
-            .expect("listener into tokio must succeed");
+        let listener =
+            tokio::net::TcpListener::from_std(listener).expect("listener into tokio must succeed");
         (
             tokio::spawn(async move { pullpipe::relay::serve_relay(listener, cfg).await }),
             port,
@@ -278,7 +280,8 @@ mod relay_m2 {
         let mut byte = [0u8; 1];
         tokio::time::timeout(Duration::from_secs(5), sock.read(&mut byte))
             .await
-            .unwrap_or_else(|_| panic!("{name}: rejection frame never arrived"));
+            .unwrap_or_else(|_| panic!("{name}: rejection frame never arrived"))
+            .expect("rejection read failed");
         let elapsed = start.elapsed();
         assert_eq!(byte[0], 0x00, "{name}: the rejection frame must be 0x00");
         elapsed
@@ -331,8 +334,12 @@ mod relay_m2 {
         let mut byte = [0u8; 1];
         tokio::time::timeout(Duration::from_secs(5), holder.read(&mut byte))
             .await
-            .unwrap_or_else(|_| panic!("ttl: the expired pending holder never received its frame"));
-        assert_eq!(byte[0], 0x00, "ttl: expiry must send the uniform 0x00 frame");
+            .expect("ttl: the expired pending holder never received its frame")
+            .expect("ttl: expiry frame read failed");
+        assert_eq!(
+            byte[0], 0x00,
+            "ttl: expiry must send the uniform 0x00 frame"
+        );
         assert!(
             start.elapsed() >= Duration::from_millis(300),
             "ttl: the expiry frame arrived before the TTL elapsed"
@@ -366,16 +373,39 @@ mod relay_m2 {
     #[tokio::test]
     async fn conn_cap_rejects_extra() {
         let (serve, port) = spawn_serve_relay(abuse_cfg(60_000, 100, 3, 30));
-        let p1 = present(port, HelloRole::Local, &relay_hash_of("4444-4444"), "conn cap").await;
-        let p2 = present(port, HelloRole::Local, &relay_hash_of("5555-5555"), "conn cap").await;
-        let p3 = present(port, HelloRole::Local, &relay_hash_of("6666-6666"), "conn cap").await;
+        let p1 = present(
+            port,
+            HelloRole::Local,
+            &relay_hash_of("4444-4444"),
+            "conn cap",
+        )
+        .await;
+        let p2 = present(
+            port,
+            HelloRole::Local,
+            &relay_hash_of("5555-5555"),
+            "conn cap",
+        )
+        .await;
+        let p3 = present(
+            port,
+            HelloRole::Local,
+            &relay_hash_of("6666-6666"),
+            "conn cap",
+        )
+        .await;
         expect_rejection(
-            present(port, HelloRole::Local, &relay_hash_of("7777-7777"), "conn cap").await,
+            present(
+                port,
+                HelloRole::Local,
+                &relay_hash_of("7777-7777"),
+                "conn cap",
+            )
+            .await,
             "conn cap: the 4th connection within the window",
         )
         .await;
         drop((p1, p2, p3));
         serve.abort();
     }
-
 }

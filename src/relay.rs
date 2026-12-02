@@ -8,7 +8,7 @@
 //! and this module subtree shares NO cryptographic path. The dumbness invariant
 //! is machine-checked twice: the in-test self-scan below and the CI grep gate.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -91,7 +91,7 @@ struct PairingRegistry {
     slots: Vec<([u8; 16], PendingSlot)>,
     consumed: HashMap<[u8; 16], ConsumedPairing>,
     pending_per_ip: HashMap<IpAddr, usize>,
-    // Task 2 adds the per-IP connection acceptance window account here.
+    conn_window: HashMap<IpAddr, VecDeque<Instant>>,
 }
 
 impl PairingRegistry {
@@ -101,7 +101,31 @@ impl PairingRegistry {
             slots: Vec::new(),
             consumed: HashMap::new(),
             pending_per_ip: HashMap::new(),
+            conn_window: HashMap::new(),
         }
+    }
+
+    /// Drop every expired pending slot and consumed marker. Returns the
+    /// expired pending sockets so the caller can hand each the uniform
+    /// expiration rejection frame (TTL expiry is a pairing failure like any
+    /// other).
+    fn sweep_expired(&mut self) -> Vec<TcpStream> {
+        let now = Instant::now();
+        let mut expired_socks = Vec::new();
+        let mut i = 0;
+        while i < self.slots.len() {
+            let expired = now.saturating_duration_since(self.slots[i].1.inserted) >= self.cfg.ttl;
+            if expired {
+                let (_, slot) = self.slots.swap_remove(i);
+                self.decrement_pending(slot.ip);
+                expired_socks.push(slot.sock);
+            } else {
+                i += 1;
+            }
+        }
+        self.consumed
+            .retain(|_, c| now.saturating_duration_since(c.inserted) < self.cfg.ttl);
+        expired_socks
     }
 
     fn decrement_pending(&mut self, ip: IpAddr) {
@@ -122,26 +146,29 @@ impl PairingRegistry {
         hello: &PairingHello,
         sock: TcpStream,
     ) -> (RegisterOutcome, Vec<TcpStream>) {
-        // The lazy TTL sweep call lands in Task 2; until then the registry
-        // never expires a slot on its own.
-        let expired = Vec::new();
+        let expired = self.sweep_expired();
         let now = Instant::now();
+
+        // Acceptance window first (rejected BEFORE any registration).
+        let window = self.conn_window.entry(ip).or_default();
+        window.push_back(now);
+        window.retain(|t| now.saturating_duration_since(*t) < Duration::from_secs(60));
+        if window.len() as u32 > self.cfg.max_conn_per_ip_per_min {
+            return (RegisterOutcome::Rejected(sock), expired);
+        }
 
         // Constant-time hash scan over the pending candidates.
         for idx in 0..self.slots.len() {
             if bool::from(hello.hash.ct_eq(&self.slots[idx].0)) {
                 let complementary = matches!(
                     (self.slots[idx].1.role, hello.role),
-                    (HelloRole::Local, HelloRole::Remote)
-                        | (HelloRole::Remote, HelloRole::Local)
+                    (HelloRole::Local, HelloRole::Remote) | (HelloRole::Remote, HelloRole::Local)
                 );
                 if complementary {
                     let (_, other) = self.slots.swap_remove(idx);
                     self.decrement_pending(other.ip);
-                    self.consumed.insert(
-                        hello.hash,
-                        ConsumedPairing { inserted: now },
-                    );
+                    self.consumed
+                        .insert(hello.hash, ConsumedPairing { inserted: now });
                     return (
                         RegisterOutcome::Matched {
                             own: sock,
@@ -166,14 +193,20 @@ impl PairingRegistry {
 
         // A consumed hash (already paired once) is single-use: reject, never
         // re-register (D-04-10).
-        if self.consumed.contains_key(&hello.hash) {
-            // Task 2 bounds these markers with the same TTL sweep.
+        if self
+            .consumed
+            .get(&hello.hash)
+            .is_some_and(|c| now.saturating_duration_since(c.inserted) < self.cfg.ttl)
+        {
             return (RegisterOutcome::Rejected(sock), expired);
         }
 
-        // Task 2 adds the per-IP pending cap here; until then every new hash
-        // registers (the accountant still counts, for the match/sweep release).
+        // Per-IP pending cap: a would-be (cap+1)th pending registers nothing.
         let pending = self.pending_per_ip.entry(ip).or_default();
+        if *pending >= self.cfg.max_pending_per_ip {
+            return (RegisterOutcome::Rejected(sock), expired);
+        }
+
         *pending += 1;
         self.slots.push((
             hello.hash,
@@ -202,17 +235,16 @@ enum RegisterOutcome {
 /// 1-byte frame (`0x00`) after the identical fixed delay, then close — the
 /// relay never states WHY. One INFO line per rejection, same text for every
 /// arm.
-async fn reject(mut sock: TcpStream, _cfg: RelayConfig) {
-    // Task 2 upgrades this routine with the identical fixed delay every arm
-    // sleeps before its frame (constant-time feedback).
+async fn reject(mut sock: TcpStream, cfg: RelayConfig) {
+    tokio::time::sleep(cfg.feedback_delay).await;
     let _ = sock.write_all(&[0x00]).await;
     tracing::info!("pairing failed");
 }
 
 /// Reject both sockets of a same-role collision with the identical frame and
 /// delay — neither side ever learns which of them arrived first.
-async fn reject_pair(own: TcpStream, held: TcpStream, _cfg: RelayConfig) {
-    // Same Task 2 upgrade note as `reject`.
+async fn reject_pair(own: TcpStream, held: TcpStream, cfg: RelayConfig) {
+    tokio::time::sleep(cfg.feedback_delay).await;
     let mut own = own;
     let mut held = held;
     let _ = own.write_all(&[0x00]).await;
@@ -243,12 +275,18 @@ async fn handle_connection(
         let mut reg = registry.lock().expect("registry lock");
         reg.register(ip, &hello, sock)
     };
-    let _ = expired; // Task 2 hands expiry sockets the uniform frame
+    // Lazy-swept expiry sockets get the uniform expiration frame (RELY-02:
+    // TTL expiry is a pairing failure like any other).
+    for gone in expired {
+        tokio::spawn(reject(gone, cfg));
+    }
     match outcome {
         RegisterOutcome::Registered => {
             // The socket now lives in the registry until a match or expiry.
         }
         RegisterOutcome::Matched { own, other } => {
+            // Success sleeps the SAME delay before splicing (RELY-02).
+            tokio::time::sleep(cfg.feedback_delay).await;
             tracing::info!("splice established");
             let report = pump(own, other).await;
             tracing::info!("splice closed: reason {:?}", report.reason);
@@ -264,9 +302,19 @@ async fn handle_connection(
 /// groundwork).
 pub async fn serve_relay(listener: TcpListener, cfg: RelayConfig) {
     let registry = Arc::new(Mutex::new(PairingRegistry::new(cfg)));
-    // Task 2 adds the periodic TTL sweep timer arm to this select.
+    let mut sweep = tokio::time::interval(cfg.sweep_interval());
+    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            biased;
+            _ = sweep.tick() => {
+                // Timer arm: expired slots leave the registry and each gets the
+                // uniform expiry frame (best-effort; the socket may be gone).
+                let expired = registry.lock().expect("registry lock").sweep_expired();
+                for sock in expired {
+                    tokio::spawn(reject(sock, cfg));
+                }
+            }
             accepted = listener.accept() => {
                 match accepted {
                     Ok((sock, peer)) => {
