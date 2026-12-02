@@ -94,7 +94,20 @@ Plans:
   3. direct mode traffic is encrypted by default through the same transport envelope as relay mode, with 0600 static-key storage on both ends (CRYP-04, CRYP-03).
   4. tunnel failure: the local listener stays alive, tunnels rebuild automatically without re-pairing, in-flight/new flows fail fast with a clear error during outage and new flows work immediately after recovery (RELY-03); T1–T5 are re-verified through the relay hop.
 
-**Plans**: TBD
+**Plans**: 04-01, 04-02, 04-03, 04-04, 04-05 (5 plans, 0 executed)
+Plans:
+**Wave 1**
+- [ ] 04-01-PLAN.md — Envelope tracer: deps promoted at exact pins, Noise below yamux, session seam generalized, direct mode encrypted by default
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 04-02-PLAN.md — Dumb relay data plane: pairing registry, hash-only single-use splice, anti-abuse caps, RELY-01 structural + CI gates
+- [ ] 04-03-PLAN.md — Pairing-code CLI + keyfile hygiene: pair-code subcommand, --pair-code/--key-file/--no-encrypt, 0600 auto-gen keyfiles
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 04-04-PLAN.md — First contact + statics: XXpsk0 through the spliced relay, wrong-code legs, persisted statics + KK primitive
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 04-05-PLAN.md — Reconnect + phase gate: both-role maintainers, reconnect-without-repair, T1–T5 through the relay, full-suite regression
 
 ### Phase 5: Polish (M3)
 
