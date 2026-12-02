@@ -114,6 +114,152 @@ pub fn load_keyfile(path: &Path) -> io::Result<Zeroizing<[u8; 32]>> {
     Ok(psk)
 }
 
+/// One persisted-identity bundle (D-04-06 / RELY-03): the side's own static
+/// keypair and the peer's static, written 0600 under keys/.
+pub struct Statics {
+    pub own_secret: [u8; 32],
+    pub own_public: [u8; 32],
+    pub peer_static: [u8; 32],
+}
+
+/// Deterministic short-blake2-hex filename: blake2b-256 over the relay
+/// address bytes + the one-byte role slot + a name tag, truncated to 8 bytes
+/// of hex (16 chars). The SAME relay address, slot and tag always produce the
+/// same name on any machine — that is the lookup contract between the two
+/// roles (RELY-03).
+pub fn blake2_hex_name(relay: &str, slot: u8, tag: &str) -> String {
+    use blake2::Blake2bVar;
+    use blake2::digest::{Update, VariableOutput};
+    let mut hasher = Blake2bVar::new(8).expect("8-byte output is in-range");
+    hasher.update(relay.as_bytes());
+    hasher.update(&[slot]);
+    hasher.update(tag.as_bytes());
+    let mut out = [0u8; 8];
+    hasher.finalize_variable(&mut out).expect("8-byte digest");
+    let mut hex = String::with_capacity(16);
+    for b in out {
+        use std::fmt::Write;
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+/// Persist the identity bundle 0600 (D-04-06): own keypair + peer static,
+/// three files (secret/public/peer) under keys/ with deterministic names —
+/// never clobbered silently via create_new on the SECRET; public/peer files
+/// may be rewritten (non-secret).
+pub fn save_statics(dir: &Path, relay: &str, slot: u8, statics: &Statics) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let secret = dir.join(format!(
+        "{}.sec",
+        blake2_hex_name(relay, slot, "own-secret")
+    ));
+    let public = dir.join(format!(
+        "{}.pub",
+        blake2_hex_name(relay, slot, "own-public")
+    ));
+    let peer = dir.join(format!(
+        "{}.peer",
+        blake2_hex_name(relay, slot, "peer-static")
+    ));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    {
+        use std::io::Write;
+        let mut f = opts.open(&secret)?;
+        f.write_all(&statics.own_secret)?;
+        f.write_all(&statics.own_public)?;
+        f.write_all(&statics.peer_static)?;
+    }
+    write_0600(&public, &statics.own_public)?;
+    write_0600(&peer, &statics.peer_static)
+}
+
+fn write_0600(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    use std::io::Write;
+    let mut f = opts.open(path)?;
+    f.write_all(bytes)
+}
+
+/// Load a persisted-identity bundle written by `save_statics`. Fails loudly
+/// (naming the file) on missing material, wrong sizes, or non-owner-only
+/// permissions (Pitfall 3).
+pub fn load_statics(dir: &Path, relay: &str, slot: u8) -> io::Result<Statics> {
+    let secret = dir.join(format!(
+        "{}.sec",
+        blake2_hex_name(relay, slot, "own-secret")
+    ));
+    let public = dir.join(format!(
+        "{}.pub",
+        blake2_hex_name(relay, slot, "own-public")
+    ));
+    let peer = dir.join(format!(
+        "{}.peer",
+        blake2_hex_name(relay, slot, "peer-static")
+    ));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&secret)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "static secret {} is not owner-only (mode {mode:o}); restrict it to 0600",
+                    secret.display()
+                ),
+            ));
+        }
+    }
+    let raw = std::fs::read(&secret)?;
+    if raw.len() != 96 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "static secret {} must hold exactly 96 bytes (found {})",
+                secret.display(),
+                raw.len()
+            ),
+        ));
+    }
+    let own_sec = std::fs::read(&public)?;
+    let peer_raw = std::fs::read(&peer)?;
+    if own_sec.len() != 32 || peer_raw.len() != 32 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "persisted statics must hold exactly 32-byte keys",
+        ));
+    }
+    let mut own_secret = [0u8; 32];
+    let mut own_public = [0u8; 32];
+    let mut peer_static = [0u8; 32];
+    own_secret.copy_from_slice(&raw[0..32]);
+    own_public.copy_from_slice(&raw[32..64]);
+    peer_static.copy_from_slice(&raw[64..96]);
+    Ok(Statics {
+        own_secret,
+        own_public,
+        peer_static,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

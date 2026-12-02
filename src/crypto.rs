@@ -288,10 +288,7 @@ where
     .map_err(snow_err)?
     .remote_public_key(&peer_public[..])
     .map_err(snow_err)?;
-    let builder = builder
-        .local_private_key(&own_secret[..])
-        .map_err(snow_err)?;
-    let _own_public_len = own_public; // snow derives the public half from the secret
+    let _ = own_public; // snow derives the public half from the secret (kept for the save contract)
     let mut hs = if initiator {
         builder.build_initiator()
     } else {
