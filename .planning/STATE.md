@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 04
 current_phase_name: Relay + Pairing + Crypto + Reconnect (M2)
 status: executing
-stopped_at: Completed 04-01-PLAN.md
-last_updated: "2026-12-02T13:07:09.316Z"
+stopped_at: Completed 04-02-PLAN.md
+last_updated: "2026-12-02T13:45:59.215Z"
 last_activity: 2026-12-02
 last_activity_desc: Phase 04 execution started
-state_head: 2e472b2aebacacde66c867cd974ec08b619ef1b7
+state_head: cf1dc389260f0bdbd078e073019d700a0fdec578
 progress:
   total_phases: 5
   completed_phases: 3
   total_plans: 15
-  completed_plans: 11
+  completed_plans: 12
 milestone_name: milestone
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-11-30)
 ## Current Position
 
 Phase: 04 (Relay + Pairing + Crypto + Reconnect (M2)) — EXECUTING
-Plan: 2 of 5
+Plan: 3 of 5
 Status: Ready to execute
 Last activity: 2026-12-02 — Phase 04 execution started
 
@@ -73,6 +73,7 @@ Progress: [██████░░░░] 60% · [░░░░░░░░░�
 | Phase 03 P03-02 | 1020 | 3 tasks | 2 files |
 | Phase 03 P03-03 | 739 | 3 tasks | 1 files |
 | Phase 04 P01 | 64 min | 3 tasks | 10 files |
+| Phase 04 P02 | 20 min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -119,6 +120,10 @@ Recent decisions affecting current work:
 - [Phase 04]: psk0 builder slot is 0, not 3 — snow tokenizes Noise_XXpsk0 to Token::Psk(0) (RESEARCH A1 resolved by unit leg)
 - [Phase 04]: handshake_xxpsk0 consumes the stream by value — the wrapper must own what it drives
 - [Phase 04]: handshake legs bounded (READY_WAIT local / WR-02 remote) to preserve D-09/D-05 liveness
+- [Phase 04]: relay role law rejects BOTH sides of a same-role collision with the identical frame
+- [Phase 04]: single-use rides a TTL-bounded consumed marker; replays never re-register
+- [Phase 04]: expiry feeds the uniform rejection routine (lazy sweep + timer arm)
+- [Phase 04]: conn window counts accepted hellos pre-registration; pending cap counts unmatched slots
 
 ### Pending Todos
 
@@ -144,6 +149,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-02T13:07:08.330Z
-Stopped at: Completed 04-01-PLAN.md
+Last session: 2026-12-02T13:45:57.987Z
+Stopped at: Completed 04-02-PLAN.md
 Resume file: None

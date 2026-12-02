@@ -31,7 +31,7 @@ Requirements for initial release. Each maps to roadmap phases.
 
 ### RELY — 中继
 
-- [ ] **RELY-01**: 哑中继数据面——按路由元数据把两段加密隧道拼接;编译期结构保证 relay 模块不依赖 crypto/dial 代码(零解密由构造强制)
+- [x] **RELY-01**: 哑中继数据面——按路由元数据把两段加密隧道拼接;编译期结构保证 relay 模块不依赖 crypto/dial 代码(零解密由构造强制)
 - [ ] **RELY-02**: 配对码防滥用——一次性码单次有效、带 TTL、按 NIST 风格节流;relay 侧只存码的哈希
 - [ ] **RELY-03** *(T6)*: 断线重连——本地监听器在隧道断线期间保持;恢复后自动重建隧道并续流;断线期间的新连接快速失败且错误清晰;重建无需重新配对
 
@@ -89,7 +89,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | CRYP-02 | Phase 4 | Pending |
 | CRYP-03 | Phase 4 | Pending |
 | CRYP-04 | Phase 4 | Pending |
-| RELY-01 | Phase 4 | Pending |
+| RELY-01 | Phase 4 | Complete |
 | RELY-02 | Phase 4 | Pending |
 | RELY-03 | Phase 4 | Pending |
 | SEC-01 | Phase 1 | Complete |
