@@ -11,7 +11,6 @@
 //! stream, and `NoiseTransport` only exists post-handshake.
 
 use std::io;
-use std::path::Path;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -67,108 +66,109 @@ async fn read_frame<S: AsyncRead + Unpin>(io: &mut S) -> io::Result<Vec<u8>> {
     Ok(msg)
 }
 
-/// D-04-07 direct-mode keyfile default path: unix = $XDG_CONFIG_HOME/pullpipe/
-/// keys/pullpipe-direct.key, else ~/.config/…; Windows = %APPDATA%/pullpipe/…
-/// — the config.rs XDG/APPDATA branch re-encoded (04-03 completes the
-/// `--key-file` override / auto-generation UX; this is the 32-byte raw-file
-/// contract, the PSK provider of bytes).
-pub fn default_direct_key_path() -> io::Result<std::path::PathBuf> {
-    if cfg!(windows) {
-        let appdata = std::env::var_os("APPDATA").ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "APPDATA is not set; cannot resolve the direct-mode keyfile path",
-            )
-        })?;
-        return Ok(std::path::PathBuf::from(appdata)
-            .join("pullpipe")
-            .join("keys")
-            .join("pullpipe-direct.key"));
-    }
-    let dir = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "neither XDG_CONFIG_HOME nor HOME is set; cannot resolve the direct-mode keyfile path",
-            )
-        })?;
-    Ok(dir
-        .join("pullpipe")
-        .join("keys")
-        .join("pullpipe-direct.key"))
+/// The transport-envelope key selection: the encrypted default (a Noise PSK)
+/// or the explicit, loudly-warned plaintext bypass (CRYP-04 `--no-encrypt` —
+/// the ONLY route that skips the handshake).
+#[derive(Clone)]
+pub enum EnvelopeKey {
+    Psk(Zeroizing<[u8; 32]>),
+    Plaintext,
 }
 
-/// Read the direct-mode PSK: high-entropy 32-byte raw-file contents used
-/// AS-IS (no KDF wrapper — CRYP-04). Any other length is rejected closed.
-pub fn read_direct_psk(path: &Path) -> io::Result<Zeroizing<[u8; 32]>> {
-    let bytes = std::fs::read(path)?;
-    if bytes.len() != 32 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "direct-mode keyfile must hold exactly 32 bytes (found {})",
-                bytes.len()
-            ),
-        ));
-    }
-    let mut psk = Zeroizing::new([0u8; 32]);
-    psk.copy_from_slice(&bytes);
-    Ok(psk)
+/// The unified post-envelope stream: the session seam consumes exactly ONE
+/// type whether the underlay rode the Noise handshake (Encrypted) or the
+/// explicit warned plaintext bypass (Plain).
+pub enum AnyTransport<S, P> {
+    Encrypted(Box<NoiseTransport<S>>),
+    Plain(P),
 }
 
-/// D-04-07 zero-config: the direct-mode keyfile is auto-generated with 0600
-/// permissions at the default path on first run (32 random bytes, OsRng);
-/// an EXISTING keyfile must be owner-only readable or the run fails loudly
-/// (Pitfall 3 — permission drift is never silently accepted). 04-03 extends
-/// the UX surface (--key-file override, --no-encrypt) over this same
-/// 32-byte raw-file contract.
-pub fn ensure_direct_keyfile() -> io::Result<std::path::PathBuf> {
-    use rand::RngCore;
-    let path = default_direct_key_path()?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+impl<S: AsyncRead + AsyncWrite + Unpin, P: AsyncRead + Unpin> AsyncRead for AnyTransport<S, P> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut *self {
+            AnyTransport::Encrypted(t) => Pin::new(t).poll_read(cx, buf),
+            AnyTransport::Plain(t) => Pin::new(t).poll_read(cx, buf),
         }
     }
-    if !path.exists() {
-        let mut bytes = [0u8; 32];
-        rand::rng().fill_bytes(&mut bytes);
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            // Created 0600 from the start — no umask-perms window (Pitfall 3).
-            opts.mode(0o600);
-        }
-        let mut key = opts.open(&path)?;
-        {
-            use std::io::Write;
-            key.write_all(&bytes)?;
-        }
-        return Ok(path);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&path)?.permissions().mode();
-        if mode & 0o077 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "direct-mode keyfile {} is not owner-only (mode {mode:o}); \
-                     restrict it to 0600 before running",
-                    path.display()
-                ),
-            ));
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin, P: AsyncWrite + Unpin> AsyncWrite for AnyTransport<S, P> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match &mut *self {
+            AnyTransport::Encrypted(t) => Pin::new(t).poll_write(cx, buf),
+            AnyTransport::Plain(t) => Pin::new(t).poll_write(cx, buf),
         }
     }
-    Ok(path)
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            AnyTransport::Encrypted(t) => Pin::new(t).poll_flush(cx),
+            AnyTransport::Plain(t) => Pin::new(t).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            AnyTransport::Encrypted(t) => Pin::new(t).poll_shutdown(cx),
+            AnyTransport::Plain(t) => Pin::new(t).poll_shutdown(cx),
+        }
+    }
+}
+
+/// The explicit `--no-encrypt` passthrough (CRYP-04 escape hatch): wraps the
+/// raw stream in the same AsyncRead/AsyncWrite shape so the session seam stays
+/// single-shaped. Constructed ONLY by that flag — the plaintext route never
+/// forms by accident.
+pub struct NoopTransport<S> {
+    inner: S,
+}
+
+impl<S> NoopTransport<S> {
+    pub fn new(inner: S) -> Self {
+        Self { inner }
+    }
+}
+
+impl<S> std::fmt::Debug for NoopTransport<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NoopTransport").finish_non_exhaustive()
+    }
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for NoopTransport<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for NoopTransport<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
 }
 
 /// Complete a `NOISE_XX_PSK0` handshake over `io` and hand back the framed

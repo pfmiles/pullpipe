@@ -72,15 +72,7 @@ mod mux_m1 {
         let dir = std::env::temp_dir().join(format!("pullpipe-mux-fixture-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp key dir must exist");
         let path = dir.join(format!("pullpipe-mux-{}.key", seq));
-        let mut bytes = [0u8; 32];
-        for (i, b) in bytes.iter_mut().enumerate() {
-            *b = (i as u8)
-                .wrapping_mul(37)
-                .wrapping_add(seq as u8)
-                .wrapping_add(1);
-        }
-        std::fs::write(&path, bytes).expect("temp keyfile write must succeed");
-        pullpipe::crypto::read_direct_psk(&path).expect("temp keyfile must hold 32 bytes")
+        pullpipe::keys::ensure_keyfile(&path).expect("temp keyfile must provision")
     }
 
     /// Injected TargetResolver (D-09 seam, direct_m0 donor shape): fixed
@@ -626,7 +618,11 @@ mod mux_m1 {
         // concurrency assertions — is byte-identical.
         let psk = temp_psk();
         let psk_remote = psk.clone();
-        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx, psk));
+        let acceptor = tokio::spawn(session_acceptor(
+            ready_rx,
+            session_tx,
+            pullpipe::crypto::EnvelopeKey::Psk(psk),
+        ));
         let serve_handle = tokio::spawn(serve(
             client_rx,
             session_rx,

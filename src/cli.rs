@@ -134,6 +134,17 @@ pub struct LocalArgs {
         help = "One-time pairing code (from `pullpipe pair-code`; feeds the pairing KDF only)"
     )]
     pub pair_code: Option<String>, // CRYP-02: code enters crypto through the KDF only
+    #[arg(
+        long = "key-file",
+        value_name = "PATH",
+        help = "Direct-mode keyfile path (default: auto-generated 0600 under the XDG config dir)"
+    )]
+    pub key_file: Option<PathBuf>, // CRYP-03: explicit keyfile override
+    #[arg(
+        long = "no-encrypt",
+        help = "Disable the Noise encryption layer (debugging only — prints a loud warning)"
+    )]
+    pub no_encrypt: bool, // CRYP-04 escape hatch, never the default
 }
 
 /// Runs next to the service to expose; dials the target through the ready
@@ -159,6 +170,17 @@ pub struct RemoteArgs {
         help = "One-time pairing code (from `pullpipe pair-code`; feeds the pairing KDF only)"
     )]
     pub pair_code: Option<String>, // CRYP-02: code enters crypto through the KDF only
+    #[arg(
+        long = "key-file",
+        value_name = "PATH",
+        help = "Direct-mode keyfile path (default: auto-generated 0600 under the XDG config dir)"
+    )]
+    pub key_file: Option<PathBuf>, // CRYP-03: explicit keyfile override
+    #[arg(
+        long = "no-encrypt",
+        help = "Disable the Noise encryption layer (debugging only — prints a loud warning)"
+    )]
+    pub no_encrypt: bool, // CRYP-04 escape hatch, never the default
 }
 
 /// Runs the dumb relay that splices two encrypted tunnels together.

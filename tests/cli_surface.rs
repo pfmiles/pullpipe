@@ -308,6 +308,8 @@ mod cli_surface {
             allow_non_loopback: false,
             config: Some(path.clone()),
             pair_code: None,
+            key_file: None,
+            no_encrypt: false,
         };
         let routed = pullpipe::config::Config::resolve(&args);
         let parsed = routed.expect("TOML with pair_code must resolve for the local role");
@@ -353,15 +355,25 @@ mod cli_surface {
         // --key-file parses as a path and --no-encrypt as a bool on both roles
         // (help exits 0 once the flags exist).
         for (role, extra) in [
-            ("local", &["--listen", "127.0.0.1:54321", "--target", "db.internal:5432"][..]),
+            (
+                "local",
+                &[
+                    "--listen",
+                    "127.0.0.1:54321",
+                    "--target",
+                    "db.internal:5432",
+                ][..],
+            ),
             ("remote", &["--connect", "127.0.0.1:9000"][..]),
         ] {
             let mut cmd = pullpipe();
-            cmd.arg(role)
-                .args(extra)
-                .args(["--key-file", "/tmp/pp-test.key", "--no-encrypt", "--help"]);
+            cmd.arg(role).args(extra).args([
+                "--key-file",
+                "/tmp/pp-test.key",
+                "--no-encrypt",
+                "--help",
+            ]);
             cmd.assert().success();
         }
     }
-
 } // mod cli_surface

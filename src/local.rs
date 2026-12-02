@@ -15,12 +15,12 @@ use std::time::Duration;
 
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
-use zeroize::Zeroizing;
 
 use crate::cli::TargetAddr;
 use crate::config::{Config, ConfigError};
-use crate::crypto::{ensure_direct_keyfile, handshake_xxpsk0, read_direct_psk};
+use crate::crypto::{AnyTransport, EnvelopeKey, NoopTransport, handshake_xxpsk0};
 use crate::hello::write_data_hello;
+use crate::keys;
 use crate::pump::{CloseReason, configure_tcp, pump, reset};
 use crate::session::{self, SessionConfig, SessionHandle};
 
@@ -111,7 +111,7 @@ pub async fn feeder(
 pub async fn session_acceptor(
     mut ready_rx: mpsc::Receiver<TcpStream>,
     session_tx: mpsc::Sender<Arc<SessionHandle>>,
-    psk: Zeroizing<[u8; 32]>,
+    key: EnvelopeKey,
 ) {
     while let Some(sock) = ready_rx.recv().await {
         // D-04-04 seam ownership: the acceptor owns the raw socket — configure
@@ -135,18 +135,22 @@ pub async fn session_acceptor(
         // handshake fails this dial closed (no plaintext fallback exists).
         // The handshake await is bounded (D-02 discipline): a silent dial must
         // consume at most one READY_WAIT of the acceptor loop, never stall it.
-        let wrapped =
-            match tokio::time::timeout(READY_WAIT, handshake_xxpsk0(sock, &psk, true)).await {
-                Ok(Ok(stream)) => stream,
-                Ok(Err(e)) => {
-                    tracing::info!("noise handshake with {peer} failed: {e}");
-                    continue;
+        let wrapped = match &key {
+            EnvelopeKey::Psk(psk) => {
+                match tokio::time::timeout(READY_WAIT, handshake_xxpsk0(sock, psk, true)).await {
+                    Ok(Ok(stream)) => AnyTransport::Encrypted(Box::new(stream)),
+                    Ok(Err(e)) => {
+                        tracing::info!("noise handshake with {peer} failed: {e}");
+                        continue;
+                    }
+                    Err(_) => {
+                        tracing::info!("noise handshake with {peer} timed out");
+                        continue;
+                    }
                 }
-                Err(_) => {
-                    tracing::info!("noise handshake with {peer} timed out");
-                    continue;
-                }
-            };
+            }
+            EnvelopeKey::Plaintext => AnyTransport::Plain(NoopTransport::new(sock)),
+        };
         let session = match session::accept_ready(
             wrapped,
             peer_addr,
@@ -292,24 +296,29 @@ pub async fn run(config: Config) -> Result<(), ConfigError> {
         .map_err(|e| ConfigError::Runtime(format!("failed to bind {}: {e}", mapping.listen)))?;
     tracing::info!("listening on {} -> {}", mapping.listen, mapping.target);
     // CRYP-04 / D-04-07: encrypted by default, zero-config — the direct-mode
-    // keyfile is auto-generated 0600 at the default path on first run (the
-    // bind + SEC warning above keep their precedence; 04-03 adds the
-    // --key-file override and --no-encrypt escape hatch on the same contract).
-    let psk = {
-        let key_path = ensure_direct_keyfile()
-            .map_err(|e| ConfigError::Runtime(format!("cannot ensure keyfile: {e}")))?;
-        read_direct_psk(&key_path).map_err(|e| {
+    // keyfile auto-generates 0600 at the default path on first run;
+    // --key-file overrides, --no-encrypt is the explicit warned bypass.
+    let key = if config.no_encrypt {
+        tracing::warn!("--no-encrypt: traffic is UNENCRYPTED (debugging only — CRYP-04 disabled)");
+        EnvelopeKey::Plaintext
+    } else {
+        let key_path = config
+            .key_file
+            .clone()
+            .unwrap_or_else(keys::default_keyfile);
+        let psk = keys::ensure_keyfile(&key_path).map_err(|e| {
             ConfigError::Runtime(format!(
-                "cannot read direct-mode keyfile {}: {e}",
+                "cannot ensure direct-mode keyfile {}: {e}",
                 key_path.display()
             ))
-        })?
+        })?;
+        EnvelopeKey::Psk(psk)
     };
     let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
     let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
     let (session_tx, session_rx) = mpsc::channel::<Arc<SessionHandle>>(1);
     let feed = tokio::spawn(feeder(listener, ready_tx, client_tx, classify));
-    let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx, psk));
+    let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx, key));
     tokio::select! {
         _ = serve(client_rx, session_rx, mapping.target.clone()) => {}
         _ = tokio::signal::ctrl_c() => {

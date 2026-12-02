@@ -59,6 +59,10 @@ pub struct Config {
     /// One-time pairing code for the local role (CRYP-02/D-04-09): CLI/env wins
     /// over TOML (D-01 flags-replace-TOML), never absent-and-forgotten silently.
     pub pair_code: Option<String>,
+    /// Direct-mode keyfile override (CRYP-03; default: XDG keys/ auto-generated).
+    pub key_file: Option<PathBuf>,
+    /// Explicit --no-encrypt bypass (CRYP-04 escape hatch, warned, never default).
+    pub no_encrypt: bool,
 }
 
 impl Config {
@@ -87,6 +91,8 @@ impl Config {
                 mappings: MappingSet(mappings),
                 allow_non_loopback: args.allow_non_loopback,
                 pair_code: args.pair_code.clone(),
+                key_file: args.key_file.clone(),
+                no_encrypt: args.no_encrypt,
             });
         }
         Self::from_config_file(args)
@@ -155,6 +161,8 @@ impl Config {
             allow_non_loopback: file.allow_non_loopback,
             // D-01 flags-replace-TOML: a CLI/env code wins over the file value.
             pair_code: args.pair_code.clone().or(pair_code),
+            key_file: args.key_file.clone(),
+            no_encrypt: args.no_encrypt,
         })
     }
 }
@@ -228,6 +236,8 @@ fn empty_args() -> LocalArgs {
         allow_non_loopback: false,
         config: None,
         pair_code: None,
+        key_file: None,
+        no_encrypt: false,
     }
 }
 

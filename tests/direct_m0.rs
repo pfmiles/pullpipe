@@ -61,15 +61,7 @@ mod direct_m0 {
             "pullpipe-direct-{}.key",
             std::process::id() as u64 + seq
         ));
-        let mut bytes = [0u8; 32];
-        for (i, b) in bytes.iter_mut().enumerate() {
-            *b = (i as u8)
-                .wrapping_mul(37)
-                .wrapping_add(seq as u8)
-                .wrapping_add(1);
-        }
-        std::fs::write(&path, bytes).expect("temp keyfile write must succeed");
-        pullpipe::crypto::read_direct_psk(&path).expect("temp keyfile must hold 32 bytes")
+        pullpipe::keys::ensure_keyfile(&path).expect("temp keyfile must provision")
     }
 
     /// Injected TargetResolver (D-09 seam): fixed "host:port" → SocketAddr map;
@@ -180,7 +172,11 @@ mod direct_m0 {
         // durable session (production accept_ready path); serve hands clients
         // handles from the registry.
         let psk = temp_keyfile();
-        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx, psk.clone()));
+        let acceptor = tokio::spawn(session_acceptor(
+            ready_rx,
+            session_tx,
+            pullpipe::crypto::EnvelopeKey::Psk(psk.clone()),
+        ));
         let serve_handle = tokio::spawn(serve(
             client_rx,
             session_rx,
@@ -195,7 +191,13 @@ mod direct_m0 {
             .expect("fixture connect parses");
         let redial_handle = tokio::spawn(async move {
             let (resolver, _asked) = FixedResolver::new(fixture_map);
-            redial_loop(remote_connect, None, &resolver, psk).await;
+            redial_loop(
+                remote_connect,
+                None,
+                &resolver,
+                pullpipe::crypto::EnvelopeKey::Psk(psk),
+            )
+            .await;
         });
 
         // Bounded deadline polling for the remote's first session dial landing
@@ -331,7 +333,11 @@ mod direct_m0 {
         }));
 
         let psk = temp_keyfile();
-        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx, psk.clone()));
+        let acceptor = tokio::spawn(session_acceptor(
+            ready_rx,
+            session_tx,
+            pullpipe::crypto::EnvelopeKey::Psk(psk.clone()),
+        ));
         let serve_handle = tokio::spawn(serve(
             client_rx,
             session_rx,
@@ -349,7 +355,13 @@ mod direct_m0 {
         let map_for_remote = Arc::clone(&shared_map);
         let redial_handle = tokio::spawn(async move {
             let (resolver, _asked) = FixedResolver::new_shared(map_for_remote);
-            redial_loop(remote_connect, None, &resolver, psk).await;
+            redial_loop(
+                remote_connect,
+                None,
+                &resolver,
+                pullpipe::crypto::EnvelopeKey::Psk(psk),
+            )
+            .await;
         });
 
         wait_for_session_established(&ready_count, 1, "dial_fail_resets_client_keeps_listener")
@@ -518,7 +530,11 @@ mod direct_m0 {
             AcceptKind::Ready
         }));
         let psk = temp_keyfile();
-        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx, psk.clone()));
+        let acceptor = tokio::spawn(session_acceptor(
+            ready_rx,
+            session_tx,
+            pullpipe::crypto::EnvelopeKey::Psk(psk.clone()),
+        ));
 
         let mut fixture_map = HashMap::new();
         fixture_map.insert(TARGET.to_string(), echo_addr);
@@ -526,7 +542,13 @@ mod direct_m0 {
             .expect("fixture connect parses");
         let redial_handle = tokio::spawn(async move {
             let (resolver, _asked) = FixedResolver::new(fixture_map);
-            redial_loop(remote_connect, None, &resolver, psk).await;
+            redial_loop(
+                remote_connect,
+                None,
+                &resolver,
+                pullpipe::crypto::EnvelopeKey::Psk(psk),
+            )
+            .await;
         });
 
         wait_for_session_established(&ready_count, 1, "bounded_wait_reset").await;
@@ -590,7 +612,11 @@ mod direct_m0 {
         }));
 
         let psk = temp_keyfile();
-        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx, psk.clone()));
+        let acceptor = tokio::spawn(session_acceptor(
+            ready_rx,
+            session_tx,
+            pullpipe::crypto::EnvelopeKey::Psk(psk.clone()),
+        ));
         let serve_handle = tokio::spawn(serve(
             client_rx,
             session_rx,
@@ -603,7 +629,13 @@ mod direct_m0 {
             .expect("fixture connect parses");
         let redial_handle = tokio::spawn(async move {
             let (resolver, _asked) = FixedResolver::new(fixture_map);
-            redial_loop(remote_connect, None, &resolver, psk).await;
+            redial_loop(
+                remote_connect,
+                None,
+                &resolver,
+                pullpipe::crypto::EnvelopeKey::Psk(psk),
+            )
+            .await;
         });
 
         wait_for_session_established(&ready_count, 1, "redial_keeps_ready").await;
@@ -711,7 +743,11 @@ mod direct_m0 {
         }));
 
         let psk = temp_keyfile();
-        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx, psk.clone()));
+        let acceptor = tokio::spawn(session_acceptor(
+            ready_rx,
+            session_tx,
+            pullpipe::crypto::EnvelopeKey::Psk(psk.clone()),
+        ));
         let serve_handle = tokio::spawn(serve(
             client_rx,
             session_rx,
@@ -727,7 +763,13 @@ mod direct_m0 {
         let remote_connect = TargetAddr::parse_str(&format!("127.0.0.1:{}", l2_addr.port()))
             .expect("fixture connect parses");
         let redial_handle = tokio::spawn(async move {
-            redial_loop(remote_connect, None, &resolver, psk).await;
+            redial_loop(
+                remote_connect,
+                None,
+                &resolver,
+                pullpipe::crypto::EnvelopeKey::Psk(psk),
+            )
+            .await;
         });
 
         // Wait for the first session dial, then one byte-identical round-trip.
@@ -828,7 +870,11 @@ mod direct_m0 {
         }));
 
         let psk = temp_keyfile();
-        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx, psk.clone()));
+        let acceptor = tokio::spawn(session_acceptor(
+            ready_rx,
+            session_tx,
+            pullpipe::crypto::EnvelopeKey::Psk(psk.clone()),
+        ));
         let serve_handle = tokio::spawn(serve(
             client_rx,
             session_rx,
@@ -841,7 +887,13 @@ mod direct_m0 {
             .expect("fixture connect parses");
         let redial_handle = tokio::spawn(async move {
             let (resolver, _asked) = FixedResolver::new(fixture_map);
-            redial_loop(remote_connect, dial_timeout, &resolver, psk).await;
+            redial_loop(
+                remote_connect,
+                dial_timeout,
+                &resolver,
+                pullpipe::crypto::EnvelopeKey::Psk(psk),
+            )
+            .await;
         });
 
         wait_for_session_established(&ready_count, 1, "dial_timeout_applies").await;

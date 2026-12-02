@@ -1,35 +1,117 @@
 //! Keyfile hygiene (CRYP-03 / D-04-07): XDG-config-dir `keys/` resolution,
 //! 0600 create-new auto-generation of the 32-byte direct-mode keyfile, and
-//! owner-only load validation. The GREEN for this task replaces the RED
-//! stubs below; every test here pins the contract first.
+//! owner-only load validation. The generation never overwrites an existing
+//! file, an existing keyfile with non-owner-only permissions fails loudly,
+//! and every key held here is wrapped in zeroize.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
 
 /// The keys directory: `<XDG_CONFIG_HOME|~/.config|%APPDATA%>/pullpipe/keys`
-/// with the same precedence shape as config.rs's default config path.
+/// with the same precedence shape as config.rs's default config path. Last
+/// resort (neither XDG_CONFIG_HOME nor HOME set) degrades to the relative
+/// `.config` — the unix convention git itself uses when HOME is absent.
 pub fn keys_dir() -> PathBuf {
-    unimplemented!("keys_dir (RED) — GREEN resolves the XDG/APPDATA branch")
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return PathBuf::from(appdata).join("pullpipe").join("keys");
+        }
+        return PathBuf::from(".config").join("pullpipe").join("keys");
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            return PathBuf::from(xdg).join("pullpipe").join("keys");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("pullpipe")
+                .join("keys");
+        }
+        PathBuf::from(".config").join("pullpipe").join("keys")
+    }
 }
 
 /// The default direct-mode keyfile path: `pullpipe-direct.key` inside keys_dir.
 pub fn default_keyfile() -> PathBuf {
-    unimplemented!("default_keyfile (RED)")
+    keys_dir().join("pullpipe-direct.key")
 }
 
-/// Load-or-create the keyfile: an existing file must hold exactly 32 bytes and
-/// be owner-only readable; otherwise the file is created NEW (create_new —
-/// never overwriting an existing one) with 0600 permissions and 32 random
-/// bytes. Idempotent: the second call returns the SAME bytes.
-pub fn ensure_keyfile(_path: &Path) -> std::io::Result<Zeroizing<[u8; 32]>> {
-    unimplemented!("ensure_keyfile (RED) — GREEN creates 0600 create-new and loads")
+/// Load-or-create the direct-mode keyfile. An existing file must hold exactly
+/// 32 bytes and be owner-only readable (Pitfall 3: permission drift fails
+/// loudly); otherwise the file is created NEW — `create_new`, so an existing
+/// file is NEVER overwritten — with 0600 permissions (0700 keys dir on unix)
+/// and 32 random bytes (OsRng). Idempotent: the second call returns the SAME
+/// bytes.
+pub fn ensure_keyfile(path: &Path) -> io::Result<Zeroizing<[u8; 32]>> {
+    if path.exists() {
+        return load_keyfile(path);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        // Created 0600 from the start — no umask-perms window (Pitfall 3).
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    {
+        use std::io::Write;
+        file.write_all(&bytes)?;
+    }
+    let mut psk = Zeroizing::new([0u8; 32]);
+    psk.copy_from_slice(&bytes);
+    Ok(psk)
 }
 
-/// Load a keyfile for use as the direct-mode PSK. Fails loudly (naming the
-/// path) when the file is not owner-only on unix; Windows accepts (user-scoped).
-pub fn load_keyfile(_path: &Path) -> std::io::Result<Zeroizing<[u8; 32]>> {
-    unimplemented!("load_keyfile (RED) — GREEN enforces owner-only reads")
+/// Load a keyfile for use as the direct-mode PSK: exactly 32 bytes, and on
+/// unix the file must be owner-only (mode & 0o077 == 0) or the load fails
+/// loudly naming the path — Windows files are user-scoped, accepted as-is.
+pub fn load_keyfile(path: &Path) -> io::Result<Zeroizing<[u8; 32]>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "keyfile {} is not owner-only (mode {mode:o}); restrict it to 0600 before running",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    let bytes = std::fs::read(path)?;
+    if bytes.len() != 32 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "keyfile {} must hold exactly 32 bytes (found {})",
+                path.display(),
+                bytes.len()
+            ),
+        ));
+    }
+    let mut psk = Zeroizing::new([0u8; 32]);
+    psk.copy_from_slice(&bytes);
+    Ok(psk)
 }
 
 #[cfg(test)]
@@ -122,7 +204,16 @@ mod tests {
         let dir = temp_dir();
         let path = dir.join("short.key");
         fs::write(&path, [0x5Cu8; 31]).expect("write");
+        #[cfg(unix)]
+        {
+            // Owner-only first: the SIZE check is the leg under test.
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod");
+        }
         let err = load_keyfile(&path).expect_err("31-byte keyfile must fail");
-        assert!(err.to_string().contains("32"), "the failure must name the size: {err}");
+        assert!(
+            err.to_string().contains("32"),
+            "the failure must name the size: {err}"
+        );
     }
 }

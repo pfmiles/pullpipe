@@ -77,6 +77,8 @@ fn config(listen: &str, allow_non_loopback: bool) -> Config {
         mappings: MappingSet(vec![mapping(listen)]),
         allow_non_loopback,
         pair_code: None,
+        key_file: None,
+        no_encrypt: false,
     }
 }
 

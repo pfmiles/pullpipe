@@ -12,12 +12,12 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::net::TcpStream;
-use zeroize::Zeroizing;
 
 use crate::cli::{RemoteArgs, TargetAddr};
 use crate::config::ConfigError;
-use crate::crypto::{ensure_direct_keyfile, handshake_xxpsk0, read_direct_psk};
+use crate::crypto::{AnyTransport, EnvelopeKey, NoopTransport, handshake_xxpsk0};
 use crate::hello::read_data_hello;
+use crate::keys;
 use crate::pump::{CloseReason, configure_tcp, pump};
 use crate::session::{self, SessionConfig, SessionStream};
 
@@ -63,10 +63,10 @@ pub async fn redial_loop<R: TargetResolver>(
     connect: TargetAddr,
     dial_timeout: Option<Duration>,
     resolver: &R,
-    psk: Zeroizing<[u8; 32]>,
+    key: EnvelopeKey,
 ) {
     loop {
-        if let Err(e) = establish_and_serve(&connect, dial_timeout, resolver, &psk).await {
+        if let Err(e) = establish_and_serve(&connect, dial_timeout, resolver, &key).await {
             tracing::info!("dial {connect} failed: {e} (redial in {REDIAL_INTERVAL:?})");
         }
         // Fixed rhythm (D-05 / Example 5 verbatim): the interval sleeps after
@@ -85,7 +85,7 @@ async fn establish_and_serve<R: TargetResolver>(
     local: &TargetAddr,
     dial_timeout: Option<Duration>,
     resolver: &R,
-    psk: &Zeroizing<[u8; 32]>,
+    key: &EnvelopeKey,
 ) -> anyhow::Result<()> {
     let sock = match tokio::time::timeout(
         READY_OP_TIMEOUT,
@@ -105,12 +105,16 @@ async fn establish_and_serve<R: TargetResolver>(
     // BOTH modes — so the remote side always answers as the RESPONDER. The
     // handshake joins the WR-02 ready-leg bound (the same 15 s ceiling as the
     // connect): a stalling peer can never freeze the fixed redial rhythm.
-    let wrapped =
-        match tokio::time::timeout(READY_OP_TIMEOUT, handshake_xxpsk0(sock, psk, false)).await {
-            Ok(Ok(stream)) => stream,
-            Ok(Err(e)) => anyhow::bail!("noise handshake with {local} failed: {e}"),
-            Err(_) => anyhow::bail!("noise handshake with {local} timed out"),
-        };
+    let wrapped = match key {
+        EnvelopeKey::Psk(psk) => {
+            match tokio::time::timeout(READY_OP_TIMEOUT, handshake_xxpsk0(sock, psk, false)).await {
+                Ok(Ok(stream)) => AnyTransport::Encrypted(Box::new(stream)),
+                Ok(Err(e)) => anyhow::bail!("noise handshake with {local} failed: {e}"),
+                Err(_) => anyhow::bail!("noise handshake with {local} timed out"),
+            }
+        }
+        EnvelopeKey::Plaintext => AnyTransport::Plain(NoopTransport::new(sock)),
+    };
     let session = session::establish(
         wrapped,
         peer,
@@ -230,21 +234,23 @@ async fn run_flow(stream: SessionStream, target_sock: TcpStream, target_str: Str
 pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
     let dial_timeout = timeout_from_flag(args.dial_timeout);
     // CRYP-04 / D-04-07: encrypted by default, zero-config — the direct-mode
-    // keyfile is auto-generated 0600 at the default path on first run (04-03
-    // adds the --key-file override and --no-encrypt escape hatch on the same
-    // 32-byte raw-file contract).
-    let psk = {
-        let key_path = ensure_direct_keyfile()
-            .map_err(|e| ConfigError::Runtime(format!("cannot ensure keyfile: {e}")))?;
-        read_direct_psk(&key_path).map_err(|e| {
+    // keyfile auto-generates 0600 at the default path on first run;
+    // --key-file overrides, --no-encrypt is the explicit warned bypass.
+    let key = if args.no_encrypt {
+        tracing::warn!("--no-encrypt: traffic is UNENCRYPTED (debugging only — CRYP-04 disabled)");
+        EnvelopeKey::Plaintext
+    } else {
+        let key_path = args.key_file.clone().unwrap_or_else(keys::default_keyfile);
+        let psk = keys::ensure_keyfile(&key_path).map_err(|e| {
             ConfigError::Runtime(format!(
-                "cannot read direct-mode keyfile {}: {e}",
+                "cannot ensure direct-mode keyfile {}: {e}",
                 key_path.display()
             ))
-        })?
+        })?;
+        EnvelopeKey::Psk(psk)
     };
     tokio::select! {
-        _ = redial_loop(args.connect, dial_timeout, &GetAddrInfo, psk) => {}
+        _ = redial_loop(args.connect, dial_timeout, &GetAddrInfo, key) => {}
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("received signal, shutting down");
         }
