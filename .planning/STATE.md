@@ -1,19 +1,20 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 04
-current_phase_name: Relay + Pairing + Crypto + Reconnect (M2)
-status: verifying
-stopped_at: Completed 04-05-PLAN.md
-last_updated: "2026-12-02T15:11:05.569Z"
+current_phase: 5
+current_phase_name: Polish (M3)
+status: planning
+stopped_at: Phase 04 complete, ready to plan Phase 5
+last_updated: "2026-12-02T16:05:45.926Z"
 last_activity: 2026-12-02
-last_activity_desc: Phase 04 execution started
-state_head: 94d4d35f02c94c47d7bf57975c0f4b8997d311d5
+last_activity_desc: Phase 04 complete, transitioned to Phase 5
+state_head: 3d0229e33858911a45f163dce160124c4af0c1c3
 progress:
   total_phases: 5
-  completed_phases: 3
+  completed_phases: 4
   total_plans: 15
   completed_plans: 15
+  percent: 80
 milestone_name: milestone
 ---
 
@@ -21,26 +22,26 @@ milestone_name: milestone
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-11-30)
+See: .planning/PROJECT.md (updated 2026-12-02)
 
 **Core value:** T1–T6 透明性清单是"能转发起就行"与本工具之差的全部所在——TCP 语义完整保真(half-close 逐向传播、FIN/RST 区分、TCP_NODELAY、流级流控、远端解析、断线重连)
 
-**Current focus:** Phase 04 — Relay + Pairing + Crypto + Reconnect (M2)
+**Current focus:** Phase 05 — Polish (M3)
 
 ## Current Position
 
-Phase: 04 (Relay + Pairing + Crypto + Reconnect (M2)) — EXECUTING
-Plan: 5 of 5
-Status: Phase complete — ready for verification
-Last activity: 2026-12-02 — Phase 04 execution started
+Phase: 5 — Polish (M3)
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-02 — Phase 04 complete, transitioned to Phase 5
 
-Progress: [██████░░░░] 60% · [░░░░░░░░░░░░░░░░░░░░] 7/7 plans
+Progress: [████████░░] 80% · [░░░░░░░░░░░░░░░░░░░░] 7/7 plans
 
 ## Performance Metrics
 
 **Velocity:**
 
-- Total plans completed: 10
+- Total plans completed: 15
 - Average duration: - min
 - Total execution time: 0.0 hours
 
@@ -51,6 +52,7 @@ Progress: [██████░░░░] 60% · [░░░░░░░░░�
 | 01 | 4 | - | - |
 | 02 | 3 | - | - |
 | 03 | 3 | - | - |
+| 04 | 5 | - | - |
 
 **Recent Trend:**
 
@@ -167,6 +169,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-02T15:11:04.813Z
-Stopped at: Completed 04-05-PLAN.md
+Last session: 2026-12-02
+Stopped at: Phase 04 complete, ready to plan Phase 5
 Resume file: None

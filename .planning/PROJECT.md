@@ -33,14 +33,13 @@ pullpipe 是一个独立极简的透明 TCP 端口转发器(单用户 CLI 工具
 - ✓ 安全默认 CLI 基线(单二进制三角色、loopback 硬默认 + 显式选项/警告、特权端口拒绝)+ 3-OS CI 基线与 rathole 式 musl 静态构建(OPS-01, SEC-01, SEC-02, OPS-03)— Phase 1
 - ✓ 直连模式:本地监听端口,把每个 accept 流透明转发到远端 dial 出的 socket(TRSP-01)— Phase 2
 - ✓ TCP 语义保真:half-close 逐向传播 / FIN 与 RST 分开 / 两端 socket 皆 TCP_NODELAY(TRSP-02/03/04)+ 远端解析(TRSP-05)— Phase 2
+- ✓ 单连接多流复用:控制流(配对、心跳、映射表)+ 数据流(每 accept 一条)(MUX-01, MUX-02, MUX-03, MUX-04)— Phase 3
+- ✓ 中继模式:一次性码/QR 配对 → 交换公钥 → 加密隧道,relay 只搬运密文(CRYP-02, RELY-01, RELY-02)— Phase 4
+- ✓ 端到端加密:静态密钥 + 每隧道随机会话密钥,relay 密码学上不可见内容(CRYP-01, CRYP-03)— Phase 4
+- ✓ 断线重连:本地监听器保持、隧道恢复自动续流、断线期新连接快速失败(CRYP-04, RELY-03)— Phase 4
 
 ### Active
 
-- [ ] 单连接多流复用:控制流(配对、心跳、映射表)+ 数据流(每 accept 一条)(M1)
-- [ ] 并发 accept 与流级窗口流控,慢消费者不得导致内存无界膨胀(M1)
-- [ ] 中继模式:一次性码/QR 配对 → 交换公钥 → 加密隧道,relay 只搬运密文(M2)
-- [ ] 端到端加密:静态密钥 + 每隧道随机会话密钥,relay 密码学上不可见内容(M2)
-- [ ] 断线重连:本地监听器保持、隧道恢复自动续流、断线期新连接快速失败(M2)
 - [ ] 打磨:remote-side 审计日志、CLI 帮助与校验、systemd/launchd 服务(M3)
 
 ### Out of Scope
@@ -67,6 +66,8 @@ pullpipe 是一个独立极简的透明 TCP 端口转发器(单用户 CLI 工具
 | 蓝图文档保留在仓库外 | 内部设计与开发文档,不进入开源仓库;决策要点蒸馏进 PROJECT.md | ✓ Good |
 | Phase-1 验证刷新(2026-11-30) | Phase-2 改动污染 Phase-1 covered 文件致 VERIFICATION 过期;重跑 execute-phase 在验证门禁恢复:nyquist/security/code-review 三审计重跑 + verifier 重新指纹 | ✓ 13/13 passed;dev-host SIGKILL override 退休(测试现可本地运行,套件从未弱化);`--dial-timeout -1` 连字符解析问题 defer 到 Phase 2 |
 | Phase-2 收口(2026-12-01) | 3-OS CI 首跑暴露 t2 夹具真缺陷(全 OS 全红:排干后 linger-0 close 退化为 FIN,非平台差异)——MSG_PEEK 留未读 ack 强制真 RST 修复,三 OS CI 全绿 15/15 passed | ✓ t2 夹具以"未读数据 + linger-0 ⇒ 真 RST"重写(断言未弱化、D-07 无 cfg);CI run 46562297424 四 job 全绿;CR-01 复核关闭;5 项 advisory 用户裁定 defer 至后续里程碑;`--dial-timeout` 加 allow_hyphen_values 兑现 D-03 锁定契约 |
+| Phase-3 收口(2026-12-02) | yamux 控制流 + 每 accept 数据流、T4 窗口流控 + 有界缓冲、并发 accept、心跳/保活;M1 需求 MUX-01..04 闭环 | ✓ 完成:4/4 must-haves 验证通过,ROADMAP 标记完成(2026-12-02);REQUIREMENTS 追踪 MUX-01..04 → Phase 3 Complete |
+| Phase-4 收口(2026-12-02) | 哑中继 + 一次性码配对 + XXpsk0/KK 端到端加密 + T6 断线重连;review-fix 循环收敛(1 BLOCKER + 2 WARNING 修复,1 INFO 认可) | ✓ 通过:7/7 需求(CRYP-01..04, RELY-01..03)fixture/机器证明;stale-resume(#4682)重验证后指纹 69d8a74c;全套件绿(lib 24 + 8 套件),clippy/fmt clean;REQUIREMENTS 追踪 → Phase 4 Complete |
 
 ## Evolution
 
@@ -86,4 +87,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-01 after Phase 2 transition*
+*Last updated: 2026-12-02 after Phase 4 transition*
