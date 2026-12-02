@@ -171,6 +171,29 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for NoopTransport<S
     }
 }
 
+/// First contact returns the transport PLUS the persisted-identity material:
+/// the fresh static keypair and the peer's static (32 bytes each for X25519).
+/// The caller saves these 0600 via keys::save_statics so reconnects can run
+/// `handshake_kk` with no pairing code (RELY-03 / D-04-06).
+pub struct FirstContact<S> {
+    pub transport: NoiseTransport<S>,
+    pub own_secret: Zeroizing<[u8; 32]>,
+    pub own_public: [u8; 32],
+    pub peer_static: [u8; 32],
+}
+
+impl<S> std::fmt::Debug for FirstContact<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FirstContact").finish_non_exhaustive()
+    }
+}
+
+fn static32(from: &[u8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out.copy_from_slice(from);
+    out
+}
+
 /// Complete a `NOISE_XX_PSK0` handshake over `io` and hand back the framed
 /// transport wrapper. `initiator` picks the Noise role (D-04-04 role rule: the
 /// LOCAL role is the initiator in both modes; the TCP dialing/accepting side is
@@ -184,7 +207,7 @@ pub async fn handshake_xxpsk0<S>(
     mut io: S,
     psk: &[u8; 32],
     initiator: bool,
-) -> io::Result<NoiseTransport<S>>
+) -> io::Result<FirstContact<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -225,6 +248,72 @@ where
             let msg = read_frame(&mut io).await?;
             let n = hs.read_message(&msg, &mut payload).map_err(snow_err)?;
             debug_assert_eq!(n, 0, "XX handshake payloads are empty by contract");
+        }
+    }
+    // Capture the persisted-identity material BEFORE the handshake state is
+    // consumed: XXpsk0 exchanges statics, so the remote static is populated.
+    let remote_static = hs
+        .get_remote_static()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "XXpsk0 must exchange statics"))?
+        .to_vec();
+    let transport = hs.into_transport_mode().map_err(snow_err)?;
+    Ok(FirstContact {
+        transport: NoiseTransport::new(io, transport),
+        own_secret: Zeroizing::new(static32(&keypair.private)),
+        own_public: static32(&keypair.public),
+        peer_static: static32(&remote_static),
+    })
+}
+
+/// Complete the 2-message `NOISE_KK` reconnect handshake over persisted
+/// statics (D-04-06 / RELY-03): no pairing code, no psk arm — the identities
+/// themselves authenticate the session. Initiator writes first; each side
+/// uses exactly one write and one read before transport mode.
+pub async fn handshake_kk<S>(
+    mut io: S,
+    own_secret: &[u8; 32],
+    own_public: &[u8; 32],
+    peer_public: &[u8; 32],
+    initiator: bool,
+) -> io::Result<NoiseTransport<S>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let builder = snow::Builder::new(
+        NOISE_KK
+            .parse()
+            .expect("locked Phase-1 Noise pattern is a valid pattern string"),
+    )
+    .local_private_key(&own_secret[..])
+    .map_err(snow_err)?
+    .remote_public_key(&peer_public[..])
+    .map_err(snow_err)?;
+    let builder = builder
+        .local_private_key(&own_secret[..])
+        .map_err(snow_err)?;
+    let _own_public_len = own_public; // snow derives the public half from the secret
+    let mut hs = if initiator {
+        builder.build_initiator()
+    } else {
+        builder.build_responder()
+    }
+    .map_err(snow_err)?;
+    let mut out = [0u8; MAX_CIPHER];
+    let mut payload = [0u8; MAX_CIPHER];
+    // KK = exactly 2 messages: initiator writes 1, responder writes 2.
+    let turns: [bool; 2] = if initiator {
+        [true, false]
+    } else {
+        [false, true]
+    };
+    for write_now in turns {
+        if write_now {
+            let n = hs.write_message(&[], &mut out).map_err(snow_err)?;
+            write_frame(&mut io, &out[..n]).await?;
+        } else {
+            let msg = read_frame(&mut io).await?;
+            let n = hs.read_message(&msg, &mut payload).map_err(snow_err)?;
+            debug_assert_eq!(n, 0, "KK handshake payloads are empty by contract");
         }
     }
     let transport = hs.into_transport_mode().map_err(snow_err)?;
@@ -544,7 +633,7 @@ mod tests {
         let responder = tokio::spawn(async move { handshake_xxpsk0(b, &pb, false).await });
         let initiator = initiator.await.expect("initiator task must not panic")?;
         let responder = responder.await.expect("responder task must not panic")?;
-        Ok((initiator, responder))
+        Ok((initiator.transport, responder.transport))
     }
 
     #[tokio::test]

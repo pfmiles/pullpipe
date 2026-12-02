@@ -11,13 +11,15 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 use crate::cli::{RemoteArgs, TargetAddr};
 use crate::config::ConfigError;
 use crate::crypto::{AnyTransport, EnvelopeKey, NoopTransport, handshake_xxpsk0};
-use crate::hello::read_data_hello;
+use crate::hello::{HelloRole, read_data_hello};
 use crate::keys;
+use crate::pairing::{psk_from_code, relay_hash_of, write_pairing_hello};
 use crate::pump::{CloseReason, configure_tcp, pump};
 use crate::session::{self, SessionConfig, SessionStream};
 
@@ -64,9 +66,12 @@ pub async fn redial_loop<R: TargetResolver>(
     dial_timeout: Option<Duration>,
     resolver: &R,
     key: EnvelopeKey,
+    pair_code: Option<String>,
 ) {
     loop {
-        if let Err(e) = establish_and_serve(&connect, dial_timeout, resolver, &key).await {
+        if let Err(e) =
+            establish_and_serve(&connect, dial_timeout, resolver, &key, pair_code.as_deref()).await
+        {
             tracing::info!("dial {connect} failed: {e} (redial in {REDIAL_INTERVAL:?})");
         }
         // Fixed rhythm (D-05 / Example 5 verbatim): the interval sleeps after
@@ -86,6 +91,7 @@ async fn establish_and_serve<R: TargetResolver>(
     dial_timeout: Option<Duration>,
     resolver: &R,
     key: &EnvelopeKey,
+    pair_code: Option<&str>,
 ) -> anyhow::Result<()> {
     let sock = match tokio::time::timeout(
         READY_OP_TIMEOUT,
@@ -105,16 +111,55 @@ async fn establish_and_serve<R: TargetResolver>(
     // BOTH modes — so the remote side always answers as the RESPONDER. The
     // handshake joins the WR-02 ready-leg bound (the same 15 s ceiling as the
     // connect): a stalling peer can never freeze the fixed redial rhythm.
+    // Relay-mode branch (D-04-01): `connect` names the relay, the pairing
+    // hello registers this side as the REMOTE role with the SAME code-derived
+    // hash the local side computed, flushed BEFORE the first Noise byte
+    // (Pitfall 5), then the XXpsk0 RESPONDER handshake on the argon2id PSK —
+    // the code string never leaves pairing.rs (CRYP-02 single entry point).
+    if let Some(code) = pair_code {
+        let mut sock = sock;
+        write_pairing_hello(&mut sock, HelloRole::Remote, &relay_hash_of(code))
+            .await
+            .map_err(|e| anyhow::anyhow!("pairing hello write failed: {e}"))?;
+        sock.flush()
+            .await
+            .map_err(|e| anyhow::anyhow!("pairing hello flush failed: {e}"))?;
+        let psk = psk_from_code(code);
+        let fc = tokio::time::timeout(
+            READY_OP_TIMEOUT,
+            crate::crypto::handshake_xxpsk0(sock, &psk, false),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("noise handshake with {local} timed out"))?
+        .map_err(|e| anyhow::anyhow!("noise handshake with {local} failed: {e}"))?;
+        let wrapped = AnyTransport::Encrypted(Box::new(fc.transport));
+        return serve_session(wrapped, peer, local, dial_timeout, resolver).await;
+    }
     let wrapped = match key {
         EnvelopeKey::Psk(psk) => {
             match tokio::time::timeout(READY_OP_TIMEOUT, handshake_xxpsk0(sock, psk, false)).await {
-                Ok(Ok(stream)) => AnyTransport::Encrypted(Box::new(stream)),
+                Ok(Ok(fc)) => AnyTransport::Encrypted(Box::new(fc.transport)),
                 Ok(Err(e)) => anyhow::bail!("noise handshake with {local} failed: {e}"),
                 Err(_) => anyhow::bail!("noise handshake with {local} timed out"),
             }
         }
         EnvelopeKey::Plaintext => AnyTransport::Plain(NoopTransport::new(sock)),
     };
+    serve_session(wrapped, peer, local, dial_timeout, resolver).await
+}
+
+/// Shared session-serving tail: build the session over the wrapped stream,
+/// then serve every inbound data stream until the session dies (D-02/D-05).
+async fn serve_session<R: TargetResolver>(
+    wrapped: AnyTransport<
+        tokio::net::TcpStream,
+        crate::crypto::NoopTransport<tokio::net::TcpStream>,
+    >,
+    peer: std::option::Option<std::net::SocketAddr>,
+    local: &TargetAddr,
+    dial_timeout: std::option::Option<Duration>,
+    resolver: &R,
+) -> anyhow::Result<()> {
     let session = session::establish(
         wrapped,
         peer,
@@ -250,7 +295,7 @@ pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
         EnvelopeKey::Psk(psk)
     };
     tokio::select! {
-        _ = redial_loop(args.connect, dial_timeout, &GetAddrInfo, key) => {}
+        _ = redial_loop(args.connect, dial_timeout, &GetAddrInfo, key, args.pair_code) => {}
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("received signal, shutting down");
         }

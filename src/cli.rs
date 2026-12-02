@@ -135,6 +135,13 @@ pub struct LocalArgs {
     )]
     pub pair_code: Option<String>, // CRYP-02: code enters crypto through the KDF only
     #[arg(
+        long,
+        value_name = "HOST:PORT",
+        value_parser = TargetAddr::parse_str,
+        help = "Relay address to attach to when pairing with --pair-code (D-04-01 both-dial topology)"
+    )]
+    pub relay: Option<TargetAddr>,
+    #[arg(
         long = "key-file",
         value_name = "PATH",
         help = "Direct-mode keyfile path (default: auto-generated 0600 under the XDG config dir)"
@@ -170,6 +177,13 @@ pub struct RemoteArgs {
         help = "One-time pairing code (from `pullpipe pair-code`; feeds the pairing KDF only)"
     )]
     pub pair_code: Option<String>, // CRYP-02: code enters crypto through the KDF only
+    #[arg(
+        long,
+        value_name = "HOST:PORT",
+        value_parser = TargetAddr::parse_str,
+        help = "Relay address to attach to when pairing with --pair-code (D-04-01 both-dial topology)"
+    )]
+    pub relay: Option<TargetAddr>,
     #[arg(
         long = "key-file",
         value_name = "PATH",

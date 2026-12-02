@@ -13,14 +13,17 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
 use crate::cli::TargetAddr;
 use crate::config::{Config, ConfigError};
 use crate::crypto::{AnyTransport, EnvelopeKey, NoopTransport, handshake_xxpsk0};
+use crate::hello::HelloRole;
 use crate::hello::write_data_hello;
 use crate::keys;
+use crate::pairing::{psk_from_code, relay_hash_of, write_pairing_hello};
 use crate::pump::{CloseReason, configure_tcp, pump, reset};
 use crate::session::{self, SessionConfig, SessionHandle};
 
@@ -108,6 +111,57 @@ pub async fn feeder(
 /// (fixed-rhythm redial) dial. The pooled send parks on the bounded channel
 /// (bounded mpsc + pause, Shared Pattern 7); the death wake is the drive
 /// task's watch, not a busy poll.
+
+/// WR-02-shaped bound for the one-shot relay attach: connect + hello + the
+/// XXpsk0 initiator all finish inside this window or the attach fails cleanly.
+const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// One-shot relay attach (D-04-01 both-dial topology): the local role DIALS
+/// the relay, registers with the pairing hello (LOCAL role byte + the
+/// code-derived hash), FLUSHES before the first Noise byte (Pitfall 5 — the
+/// relay reads exactly 22 bytes, so nothing may race past them), runs the
+/// XXpsk0 INITIATOR on the argon2id-derived PSK (role rule: local initiates
+/// in BOTH modes), and returns the established session. 04-05 replaces the
+/// one-shot call with the maintainer loop; the shape stays identical.
+pub async fn attach_relay_once(relay: TargetAddr, code: &str) -> anyhow::Result<SessionHandle> {
+    let sock = tokio::time::timeout(
+        ATTACH_TIMEOUT,
+        TcpStream::connect((relay.host.as_str(), relay.port)),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("relay dial to {relay} timed out"))?
+    .map_err(|e| anyhow::anyhow!("relay dial to {relay} failed: {e}"))?;
+    configure_tcp(&sock).map_err(|e| anyhow::anyhow!("relay socket configure failed: {e}"))?;
+    let peer = sock
+        .peer_addr()
+        .map(|p| p.to_string())
+        .unwrap_or_else(|_| "unknown peer".into());
+    let peer_addr: Option<SocketAddr> = sock.peer_addr().ok();
+    let mut sock = sock;
+    write_pairing_hello(&mut sock, HelloRole::Local, &relay_hash_of(code))
+        .await
+        .map_err(|e| anyhow::anyhow!("pairing hello write failed: {e}"))?;
+    sock.flush()
+        .await
+        .map_err(|e| anyhow::anyhow!("pairing hello flush failed: {e}"))?;
+    let psk = psk_from_code(code);
+    let fc = tokio::time::timeout(
+        ATTACH_TIMEOUT,
+        crate::crypto::handshake_xxpsk0(sock, &psk, true),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("noise handshake with {peer} timed out"))?
+    .map_err(|e| anyhow::anyhow!("noise handshake with {peer} failed: {e}"))?;
+    session::accept_ready(
+        fc.transport,
+        peer_addr,
+        session::yamux_config(),
+        SessionConfig::production(),
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("session establishment with {relay} failed: {e}"))
+}
+
 pub async fn session_acceptor(
     mut ready_rx: mpsc::Receiver<TcpStream>,
     session_tx: mpsc::Sender<Arc<SessionHandle>>,
@@ -138,7 +192,7 @@ pub async fn session_acceptor(
         let wrapped = match &key {
             EnvelopeKey::Psk(psk) => {
                 match tokio::time::timeout(READY_WAIT, handshake_xxpsk0(sock, psk, true)).await {
-                    Ok(Ok(stream)) => AnyTransport::Encrypted(Box::new(stream)),
+                    Ok(Ok(fc)) => AnyTransport::Encrypted(Box::new(fc.transport)),
                     Ok(Err(e)) => {
                         tracing::info!("noise handshake with {peer} failed: {e}");
                         continue;
@@ -318,7 +372,38 @@ pub async fn run(config: Config) -> Result<(), ConfigError> {
     let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
     let (session_tx, session_rx) = mpsc::channel::<Arc<SessionHandle>>(1);
     let feed = tokio::spawn(feeder(listener, ready_tx, client_tx, classify));
-    let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx, key));
+    let code_relay = match (config.pair_code.clone(), config.relay.clone()) {
+        (Some(code), Some(relay)) => Some((code, relay)),
+        _ => None,
+    };
+    let acceptor = match code_relay {
+        // Relay mode (D-04-01): the pool is fed by the one-shot relay attach
+        // instead of the inbound accept feeder (the maintainer loop lands in
+        // 04-05; this proves the first-contact shape end to end).
+        Some((code, relay)) => tokio::spawn(async move {
+            match attach_relay_once(relay, &code).await {
+                Ok(session) => {
+                    let session = Arc::new(session);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            sent = session_tx.send(session.clone()) => {
+                                if sent.is_err() {
+                                    return;
+                                }
+                                if !session.is_alive() {
+                                    break;
+                                }
+                            }
+                            _ = session.wait_death() => break,
+                        }
+                    }
+                }
+                Err(e) => tracing::info!("relay attach failed: {e:#}"),
+            }
+        }),
+        None => tokio::spawn(session_acceptor(ready_rx, session_tx, key)),
+    };
     tokio::select! {
         _ = serve(client_rx, session_rx, mapping.target.clone()) => {}
         _ = tokio::signal::ctrl_c() => {

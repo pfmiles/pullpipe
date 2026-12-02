@@ -79,6 +79,7 @@ fn config(listen: &str, allow_non_loopback: bool) -> Config {
         pair_code: None,
         key_file: None,
         no_encrypt: false,
+        relay: None,
     }
 }
 

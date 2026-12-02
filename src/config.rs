@@ -63,6 +63,8 @@ pub struct Config {
     pub key_file: Option<PathBuf>,
     /// Explicit --no-encrypt bypass (CRYP-04 escape hatch, warned, never default).
     pub no_encrypt: bool,
+    /// Relay address the local role attaches to when pairing (D-04-01).
+    pub relay: Option<TargetAddr>,
 }
 
 impl Config {
@@ -93,6 +95,7 @@ impl Config {
                 pair_code: args.pair_code.clone(),
                 key_file: args.key_file.clone(),
                 no_encrypt: args.no_encrypt,
+                relay: args.relay.clone(),
             });
         }
         Self::from_config_file(args)
@@ -149,6 +152,17 @@ impl Config {
             })?;
             mappings.push(Mapping { listen, target });
         }
+        // The relay address rides the same TargetAddr parser as the CLI path.
+        let relay = match file.relay.clone() {
+            Some(r) => Some(TargetAddr::parse_str(&r).map_err(|e| {
+                ConfigError::Usage(format!(
+                    "config file {}: invalid relay address {:?}: {e}",
+                    path.display(),
+                    r
+                ))
+            })?),
+            None => None,
+        };
         if mappings.is_empty() {
             return Err(ConfigError::Usage(format!(
                 "config file {} defines no [[mappings]] entries; add at least one mapping or \
@@ -163,6 +177,7 @@ impl Config {
             pair_code: args.pair_code.clone().or(pair_code),
             key_file: args.key_file.clone(),
             no_encrypt: args.no_encrypt,
+            relay: args.relay.clone().or(relay),
         })
     }
 }
@@ -178,6 +193,8 @@ struct TomlConfig {
     mappings: Vec<TomlMapping>,
     #[serde(default)]
     pair_code: Option<String>,
+    #[serde(default)]
+    relay: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -238,6 +255,7 @@ fn empty_args() -> LocalArgs {
         pair_code: None,
         key_file: None,
         no_encrypt: false,
+        relay: None,
     }
 }
 

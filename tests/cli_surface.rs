@@ -310,6 +310,7 @@ mod cli_surface {
             pair_code: None,
             key_file: None,
             no_encrypt: false,
+            relay: None,
         };
         let routed = pullpipe::config::Config::resolve(&args);
         let parsed = routed.expect("TOML with pair_code must resolve for the local role");
@@ -395,5 +396,4 @@ mod cli_surface {
             .assert()
             .success();
     }
-
 } // mod cli_surface

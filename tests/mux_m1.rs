@@ -648,9 +648,9 @@ mod mux_m1 {
                     // The responder half of the encrypted envelope (role rule:
                     // local speaks first in both modes).
                     match pullpipe::crypto::handshake_xxpsk0(sock, &psk_remote, false).await {
-                        Ok(wrapped) => {
+                        Ok(fc) => {
                             if let Ok(session) = session::establish(
-                                wrapped,
+                                fc.transport,
                                 peer,
                                 session::yamux_config(),
                                 SessionConfig::production(),
