@@ -55,10 +55,15 @@ async fn read_frame<S: AsyncRead + Unpin>(io: &mut S) -> io::Result<Vec<u8>> {
     let mut head = [0u8; 2];
     io.read_exact(&mut head).await?;
     let len = u16::from_be_bytes(head) as usize;
-    if !(1..=MAX_CIPHER).contains(&len) {
+    // Reject BELOW-TAGLEN frames too: a Noise ciphertext can never be shorter
+    // than 16 bytes (the auth tag), and the transport's decrypt stage resizes
+    // the payload buffer at ciphertext_len − 16 — a 1..=15-byte claim would
+    // underflow that subtraction (adversarial frame = panic/OOM on the crypto
+    // boundary).
+    if !(16..=MAX_CIPHER).contains(&len) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("noise frame length {len} outside the locked 1..={MAX_CIPHER} cap"),
+            format!("noise frame length {len} outside the locked 16..={MAX_CIPHER} cap"),
         ));
     }
     let mut msg = vec![0u8; len]; // cap already enforced
@@ -700,6 +705,19 @@ mod tests {
         assert!(
             read_frame(&mut y).await.is_err(),
             "a truncated framed message must fail closed"
+        );
+        // BLOCKER regression pin (code-review R-04-01): a frame claiming
+        // 1..=15 bytes (< tag length) must be REJECTED at the frame layer —
+        // the decrypt stage sizes its payload buffer at ciphertext_len − 16,
+        // so a sub-tag claim would underflow there.
+        let (mut x, mut y) = tokio::io::duplex(1 << 16);
+        x.write_all(&8u16.to_be_bytes()).await.expect("frame head");
+        x.write_all(&[0x42u8; 8]).await.expect("sub-tag body");
+        drop(x);
+        let err = read_frame(&mut y).await.expect_err("sub-tag frame must be rejected");
+        assert!(
+            err.to_string().contains("16..="),
+            "the rejection must name the below-tag cause: {err}"
         );
     }
 
