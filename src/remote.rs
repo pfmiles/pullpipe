@@ -278,10 +278,12 @@ async fn run_flow(stream: SessionStream, target_sock: TcpStream, target_str: Str
 /// consumes.
 pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
     let dial_timeout = timeout_from_flag(args.dial_timeout);
-    // CRYP-04 / D-04-07: encrypted by default, zero-config — the direct-mode
-    // keyfile auto-generates 0600 at the default path on first run;
-    // --key-file overrides, --no-encrypt is the explicit warned bypass.
-    let key = if args.no_encrypt {
+    // Relay mode (pair_code) needs NO direct-mode keyfile — the PSK derives
+    // from the code; the keyfile branch below (CRYP-04 encrypted-by-default,
+    // auto-generated 0600, --no-encrypt warned bypass) is direct-mode only.
+    let key = if args.pair_code.is_some() {
+        EnvelopeKey::Plaintext // unused inside the relay branch
+    } else if args.no_encrypt {
         tracing::warn!("--no-encrypt: traffic is UNENCRYPTED (debugging only — CRYP-04 disabled)");
         EnvelopeKey::Plaintext
     } else {

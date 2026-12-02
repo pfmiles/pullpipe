@@ -15,6 +15,7 @@ use tokio::task::JoinHandle;
 
 use pullpipe::cli::RelayArgs;
 use pullpipe::hello::HelloRole;
+use pullpipe::local::attach_relay_once;
 use pullpipe::pairing::{relay_hash_of, write_pairing_hello};
 use pullpipe::relay::RelayConfig;
 
@@ -26,6 +27,8 @@ mod relay_m2 {
     const PAYLOAD_A: &[u8] = b"RELAY-A-|0123456789abcdef0123456789|-A-PAYLOAD";
     const PAYLOAD_B: &[u8] = b"RELAY-B-|fedcba9876543210fedcba9876543210|-B-PAYLOAD";
     const CODE: &str = "1234-5678";
+    const CODE_B: &str = "8765-4321";
+    const CODE_A: &str = "1111-2222";
 
     /// The one shared rejection expectation: exactly the 1-byte failure frame,
     /// then EOF — every pairing failure arm answers identically (RELY-02).
@@ -407,5 +410,239 @@ mod relay_m2 {
         .await;
         drop((p1, p2, p3));
         serve.abort();
+    }
+
+    /// ── 04-04 first-contact fixtures ──────────────────────────────────────
+
+    /// Bind an in-process echo listener (direct_m0 donor shape): reads bytes
+    /// and writes them straight back until the peer closes.
+    fn spawn_echo_m2(listener: tokio::net::TcpListener) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                loop {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if sock.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    async fn bind_echo_m2() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("ephemeral echo bind");
+        let addr = listener.local_addr().expect("local addr");
+        let handle = spawn_echo_m2(listener);
+        (addr, handle)
+    }
+
+    /// CRYP-01/CRYP-02 first contact end-to-end: relay + local attach (XXpsk0
+    /// INITIATOR, hello flushed first) + remote dial (RESPONDER) + yamux
+    /// control hello + one data flow round-trips byte-identically to the echo
+    /// target — production entries in-process (abort-based cleanup).
+    #[tokio::test]
+    async fn e2e_encrypted_roundtrip() {
+        let (relay_handle, relay_port) = spawn_serve_relay(abuse_cfg(60_000, 10, 1000, 30));
+        let (echo_addr, _echo_handle) = bind_echo_m2().await;
+
+        // Local side = the production relay-mode assembly (run()'s internals;
+        // direct_m0 convention — run()'s ctrl_c arm cannot run in-process under
+        // a test runtime): listener feeder → attach → capacity-1 pool → serve.
+        let target = pullpipe::cli::TargetAddr::parse_str(&echo_addr.to_string())
+            .expect("fixture target parses");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral local bind");
+        listener.set_nonblocking(true).expect("nonblocking mode");
+        let local_port = listener.local_addr().expect("local addr").port();
+        let listener = tokio::net::TcpListener::from_std(listener).expect("into tokio");
+        let (ready_tx, _ready_rx) = tokio::sync::mpsc::channel::<tokio::net::TcpStream>(1);
+        let (session_tx, session_rx) =
+            tokio::sync::mpsc::channel::<std::sync::Arc<pullpipe::session::SessionHandle>>(1);
+        let (client_tx, client_rx) =
+            tokio::sync::mpsc::channel::<(tokio::net::TcpStream, std::net::SocketAddr)>(1);
+        let feed = tokio::spawn(pullpipe::local::feeder(
+            listener,
+            ready_tx,
+            client_tx,
+            pullpipe::local::classify,
+        ));
+        let relay_target = pullpipe::cli::TargetAddr::parse_str(&format!("127.0.0.1:{relay_port}"))
+            .expect("parses");
+        let attach = tokio::spawn(async move {
+            match attach_relay_once(relay_target, CODE).await {
+                Ok(session) => {
+                    let session = std::sync::Arc::new(session);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            sent = session_tx.send(session.clone()) => {
+                                if sent.is_err() {
+                                    return;
+                                }
+                                if !session.is_alive() {
+                                    break;
+                                }
+                            }
+                            _ = session.wait_death() => break,
+                        }
+                    }
+                }
+                Err(e) => tracing::info!("relay attach failed: {e:#}"),
+            }
+        });
+        let serve_handle = tokio::spawn(pullpipe::local::serve(client_rx, session_rx, target));
+
+        // Remote side: the production redial loop with the pairing code over the
+        // relay + the production GetAddrInfo resolver (the target is a concrete
+        // loopback address, so no DNS seam needed).
+        let relay_connect =
+            pullpipe::cli::TargetAddr::parse_str(&format!("127.0.0.1:{relay_port}"))
+                .expect("parses");
+        let remote_handle = tokio::spawn(async move {
+            pullpipe::remote::redial_loop(
+                relay_connect,
+                None,
+                &pullpipe::remote::GetAddrInfo,
+                pullpipe::crypto::EnvelopeKey::Plaintext,
+                Some(CODE.to_string()),
+            )
+            .await;
+        });
+
+        // One client flow over the listener: byte-identical echo. The attach
+        // needs a few hundred ms (dial + hello + XXpsk0 + yamux control hello
+        // all inside the pool), so the client retries across the bounded
+        // READY_WAIT resets until one attempt rides the live session.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let (mut client, mut got) = loop {
+            let mut client = connect_retry(local_port, "e2e").await;
+            let mut got = vec![0u8; PAYLOAD_A.len()];
+            let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+                client.write_all(PAYLOAD_A).await?;
+                client.read_exact(&mut got).await?;
+                Ok::<(), std::io::Error>(())
+            })
+            .await;
+            match outcome {
+                Ok(Ok(())) => break (client, got),
+                _ if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+                _ => panic!("e2e: the echo never arrived — no encrypted tunnel formed"),
+            }
+        };
+        let _ = &mut client;
+        assert_eq!(
+            got, PAYLOAD_A,
+            "e2e_encrypted_roundtrip: the payload must round-trip byte-identically through relay + XXpsk0 + yamux"
+        );
+
+        for h in [
+            relay_handle,
+            feed,
+            attach,
+            serve_handle,
+            remote_handle,
+            _echo_handle,
+        ] {
+            h.abort();
+        }
+    }
+
+    /// CRYP-02 wrong-code leg: a mismatched code fails BOTH ends — the local
+    /// attach errors (no session handle) and no tunnel ever serves a client;
+    /// the remote side keeps failing each redial (aborted at cleanup).
+    #[tokio::test]
+    async fn wrong_code_no_tunnel() {
+        // Short TTL: the unmatched pair never matches, so each pending slot
+        // must expire into the uniform rejection — the wrong-code failure is
+        // observable within the fixture window, exactly like production.
+        let (relay_handle, relay_port) = spawn_serve_relay(abuse_cfg(800, 10, 1000, 30));
+        let relay_connect =
+            pullpipe::cli::TargetAddr::parse_str(&format!("127.0.0.1:{relay_port}"))
+                .expect("parses");
+        let remote_handle = tokio::spawn(async move {
+            pullpipe::remote::redial_loop(
+                relay_connect,
+                None,
+                &pullpipe::remote::GetAddrInfo,
+                pullpipe::crypto::EnvelopeKey::Plaintext,
+                Some(CODE_B.to_string()),
+            )
+            .await;
+        });
+        // The local attach runs the WRONG code against the remote's code.
+        let attach = tokio::time::timeout(
+            Duration::from_secs(15),
+            attach_relay_once(
+                pullpipe::cli::TargetAddr::parse_str(&format!("127.0.0.1:{relay_port}"))
+                    .expect("parses"),
+                CODE_A,
+            ),
+        )
+        .await
+        .expect("wrong-code attach must resolve, not hang");
+        assert!(
+            attach.is_err(),
+            "wrong_code_no_tunnel: the mismatched-code attach must fail closed"
+        );
+        relay_handle.abort();
+        remote_handle.abort();
+    }
+
+    /// Pitfall 5 tap law: a fixture-side accept records the bytes the local
+    /// attach emits — exactly the 22-byte pairing hello first (LOCAL role,
+    /// code hash), then the FIRST data byte arrives only after the flush and
+    /// is the u16-BE length head of the first Noise message (0x00 for the
+    /// 48-byte XXpsk0 msg1), never a pairing byte.
+    #[tokio::test]
+    async fn splice_first_byte_tap_law() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("local addr").port();
+        let tap = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let listener =
+                tokio::net::TcpListener::from_std(listener).expect("listener into tokio");
+            let (mut sock, _) = listener.accept().await.expect("attach lands");
+            let mut hello = [0u8; 22];
+            sock.read_exact(&mut hello).await.expect("hello arrives");
+            let mut next = [0u8; 1];
+            let got = tokio::time::timeout(Duration::from_secs(10), sock.read(&mut next))
+                .await
+                .expect("first data byte arrives after the flush");
+            (hello, next, got.map(|n| n == 1))
+        });
+        let _ = tokio::time::timeout(
+            Duration::from_secs(15),
+            attach_relay_once(
+                pullpipe::cli::TargetAddr::parse_str(&format!("127.0.0.1:{port}")).expect("parses"),
+                CODE,
+            ),
+        )
+        .await
+        .expect("the attach must reach the tap (its subsequent error is irrelevant)");
+        let (hello, next, one_byte) = tap.await.expect("tap task");
+        assert_eq!(
+            &hello[0..4],
+            &pullpipe::pairing::PAIRING_MAGIC.to_le_bytes(),
+            "tap: the first 22 bytes must be the pairing hello"
+        );
+        assert_eq!(hello[4], HelloRole::Local.as_byte(), "tap: LOCAL role byte");
+        assert!(
+            one_byte.expect("a byte"),
+            "tap: the first data byte must exist"
+        );
+        assert_eq!(
+            next[0], 0x00,
+            "tap: the first byte after the hello must be the u16-BE head of a Noise message, not a pairing byte"
+        );
     }
 }

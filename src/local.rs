@@ -349,13 +349,17 @@ pub async fn run(config: Config) -> Result<(), ConfigError> {
         .await
         .map_err(|e| ConfigError::Runtime(format!("failed to bind {}: {e}", mapping.listen)))?;
     tracing::info!("listening on {} -> {}", mapping.listen, mapping.target);
-    // CRYP-04 / D-04-07: encrypted by default, zero-config — the direct-mode
-    // keyfile auto-generates 0600 at the default path on first run;
-    // --key-file overrides, --no-encrypt is the explicit warned bypass.
-    let key = if config.no_encrypt {
-        tracing::warn!("--no-encrypt: traffic is UNENCRYPTED (debugging only — CRYP-04 disabled)");
-        EnvelopeKey::Plaintext
-    } else {
+    // Relay mode (pair_code + relay addr) needs NO direct-mode keyfile — the
+    // PSK derives from the code. The direct-mode keyfile (CRYP-04 / D-04-07:
+    // encrypted by default, auto-generated 0600, --key-file overrides,
+    // --no-encrypt is the explicit warned bypass) is built lazily below.
+    fn direct_key(config: &Config) -> Result<EnvelopeKey, ConfigError> {
+        if config.no_encrypt {
+            tracing::warn!(
+                "--no-encrypt: traffic is UNENCRYPTED (debugging only — CRYP-04 disabled)"
+            );
+            return Ok(EnvelopeKey::Plaintext);
+        }
         let key_path = config
             .key_file
             .clone()
@@ -366,8 +370,8 @@ pub async fn run(config: Config) -> Result<(), ConfigError> {
                 key_path.display()
             ))
         })?;
-        EnvelopeKey::Psk(psk)
-    };
+        Ok(EnvelopeKey::Psk(psk))
+    }
     let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
     let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
     let (session_tx, session_rx) = mpsc::channel::<Arc<SessionHandle>>(1);
@@ -402,7 +406,10 @@ pub async fn run(config: Config) -> Result<(), ConfigError> {
                 Err(e) => tracing::info!("relay attach failed: {e:#}"),
             }
         }),
-        None => tokio::spawn(session_acceptor(ready_rx, session_tx, key)),
+        None => {
+            let key = direct_key(&config)?;
+            tokio::spawn(session_acceptor(ready_rx, session_tx, key))
+        }
     };
     tokio::select! {
         _ = serve(client_rx, session_rx, mapping.target.clone()) => {}
