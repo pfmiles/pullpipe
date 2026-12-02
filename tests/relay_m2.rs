@@ -685,7 +685,7 @@ mod relay_m2 {
         );
     }
 
-    /// ── RELY-03 / T6 reconnect proofs ──────────────────────────────────────
+    // ── RELY-03 / T6 reconnect proofs ────────────────────────────────────────
 
     /// reconnect_no_repair: pair once over relay #1 (XXpsk0 + statics saved
     /// 0600 on BOTH ends), kill the relay, then prove the locked outage +
@@ -933,7 +933,7 @@ mod relay_m2 {
                     );
                     if complementary {
                         set.spawn(async move {
-                            let report = pullpipe::pump::pump(other_sock, sock).await;
+                            let _ = pullpipe::pump::pump(other_sock, sock).await;
                         });
                     } else {
                         // same role: never splice (both ends closed at drop)
