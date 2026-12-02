@@ -18,7 +18,7 @@ use crate::cli::{RemoteArgs, TargetAddr};
 use crate::config::ConfigError;
 use crate::crypto::{AnyTransport, EnvelopeKey, NoopTransport, handshake_xxpsk0};
 use crate::hello::{HelloRole, read_data_hello};
-use crate::keys::{self, Statics};
+use crate::keys::{self, CorruptStatics, PersistenceGate, Statics};
 use crate::pairing::{psk_from_code, relay_hash_of, write_pairing_hello};
 use crate::pump::{CloseReason, configure_tcp, pump};
 use crate::session::{self, SessionConfig, SessionStream};
@@ -68,6 +68,10 @@ pub async fn redial_loop<R: TargetResolver>(
     key: EnvelopeKey,
     pair_code: Option<String>,
 ) {
+    // Direct mode never touches statics, but the shared attempt signature
+    // takes the R-04-02/R-04-04 persistence gate; a throwaway instance is
+    // never stepped (the relay branch is only entered with pair_code/statics).
+    let mut gate = PersistenceGate::default();
     loop {
         if let Err(e) = establish_and_serve(
             &connect,
@@ -76,6 +80,7 @@ pub async fn redial_loop<R: TargetResolver>(
             &key,
             pair_code.as_deref(),
             None,
+            &mut gate,
         )
         .await
         {
@@ -100,6 +105,7 @@ async fn establish_and_serve<R: TargetResolver>(
     key: &EnvelopeKey,
     pair_code: Option<&str>,
     statics_dir: Option<&std::path::Path>,
+    persist_gate: &mut PersistenceGate,
 ) -> anyhow::Result<()> {
     let sock = match tokio::time::timeout(
         READY_OP_TIMEOUT,
@@ -150,7 +156,7 @@ async fn establish_and_serve<R: TargetResolver>(
                 .map_err(|e| anyhow::anyhow!("kk handshake with {local} failed: {e}"))?;
                 (AnyTransport::Encrypted(Box::new(transport)), None)
             }
-            RemoteEnvelope::First(psk) => {
+            RemoteEnvelope::First(psk, corrupt_bundle) => {
                 let fc = tokio::time::timeout(
                     READY_OP_TIMEOUT,
                     crate::crypto::handshake_xxpsk0(sock, &psk, false),
@@ -158,18 +164,37 @@ async fn establish_and_serve<R: TargetResolver>(
                 .await
                 .map_err(|_| anyhow::anyhow!("noise handshake with {local} timed out"))?
                 .map_err(|e| anyhow::anyhow!("noise handshake with {local} failed: {e}"))?;
-                let material = Some(Statics {
-                    own_secret: *fc.own_secret,
-                    own_public: fc.own_public,
-                    peer_static: fc.peer_static,
-                });
+                let material = Some((
+                    Statics {
+                        own_secret: *fc.own_secret,
+                        own_public: fc.own_public,
+                        peer_static: fc.peer_static,
+                    },
+                    corrupt_bundle,
+                ));
                 (AnyTransport::Encrypted(Box::new(fc.transport)), material)
             }
         };
-        if let (Some(dir), Some(material)) = (statics_dir, material) {
-            tracing::info!("relay re-pair completed — statics persist for future KK reconnects");
-            if let Err(e) = keys::save_statics(dir, &local.to_string(), 2, &material) {
-                anyhow::bail!("statics persistence failed: {e}");
+        if let (Some(dir), Some((material, corrupt_bundle))) = (statics_dir, material) {
+            // R-04-04: a corrupt persisted bundle is served in ephemeral
+            // first-contact mode — the save is suppressed (create_new can
+            // only fail AlreadyExists) and the operator is warned ONCE per
+            // process run. The healthy Missing→save→KK path is unchanged.
+            let (save, offending) = persist_gate.step(corrupt_bundle.as_ref());
+            if let Some(problem) = offending {
+                tracing::warn!(
+                    "relay statics for {local} are corrupt ({}) — every redial re-pairs under a fresh identity until the damaged file is removed; to restore persisted reconnects run: rm {}",
+                    problem.detail,
+                    problem.secret.display()
+                );
+            }
+            if save {
+                tracing::info!(
+                    "relay re-pair completed — statics persist for future KK reconnects"
+                );
+                if let Err(e) = keys::save_statics(dir, &local.to_string(), 2, &material) {
+                    anyhow::bail!("statics persistence failed: {e}");
+                }
             }
         }
         return serve_session(wrapped, peer, local, dial_timeout, resolver).await;
@@ -189,7 +214,7 @@ async fn establish_and_serve<R: TargetResolver>(
 
 enum RemoteEnvelope {
     Kk(Statics),
-    First(zeroize::Zeroizing<[u8; 32]>),
+    First(zeroize::Zeroizing<[u8; 32]>, Option<CorruptStatics>),
 }
 
 fn pending_identity_remote(
@@ -197,14 +222,24 @@ fn pending_identity_remote(
     code: Option<&str>,
     statics_dir: Option<&std::path::Path>,
 ) -> anyhow::Result<([u8; 16], RemoteEnvelope)> {
+    let mut corrupt_bundle = None;
     if let Some(dir) = statics_dir {
-        if let Ok(statics) = keys::load_statics(dir, &relay.to_string(), 2) {
-            let hash = keys::reconnect_slot_key(
-                &relay.to_string(),
-                &statics.own_public,
-                &statics.peer_static,
-            );
-            return Ok((hash, RemoteEnvelope::Kk(statics)));
+        match keys::probe_statics(dir, &relay.to_string(), 2) {
+            keys::StaticsState::Loaded(statics) => {
+                let hash = keys::reconnect_slot_key(
+                    &relay.to_string(),
+                    &statics.own_public,
+                    &statics.peer_static,
+                );
+                return Ok((hash, RemoteEnvelope::Kk(statics)));
+            }
+            // R-04-04: a corrupt slot-2 bundle — same treatment as the local
+            // maintainer: serve in ephemeral first-contact mode and let the
+            // caller's persistence gate warn once and suppress the save.
+            keys::StaticsState::Corrupt(problem) => {
+                corrupt_bundle = Some(problem);
+            }
+            keys::StaticsState::Missing => {}
         }
     }
     let code = code.ok_or_else(|| {
@@ -212,7 +247,7 @@ fn pending_identity_remote(
     })?;
     Ok((
         relay_hash_of(code),
-        RemoteEnvelope::First(psk_from_code(code)),
+        RemoteEnvelope::First(psk_from_code(code), corrupt_bundle),
     ))
 }
 
@@ -409,6 +444,10 @@ pub async fn relay_redial_loop<R: TargetResolver>(
     statics_dir: std::path::PathBuf,
     redial: Duration,
 ) {
+    // R-04-04: the corrupt-bundle gate lives for the whole process run so the
+    // actionable WARN fires exactly once and save attempts are suppressed on
+    // every corrupt cycle.
+    let mut persist_gate = PersistenceGate::default();
     loop {
         if let Err(e) = establish_and_serve(
             &connect,
@@ -417,6 +456,7 @@ pub async fn relay_redial_loop<R: TargetResolver>(
             &EnvelopeKey::Plaintext,
             pair_code.as_deref(),
             Some(&statics_dir),
+            &mut persist_gate,
         )
         .await
         {
@@ -438,5 +478,73 @@ pub fn timeout_from_flag(secs: u64) -> Option<Duration> {
         None
     } else {
         Some(Duration::from_secs(secs))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_dir() -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("pullpipe-remote-fixture-{nanos}"));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// R-04-04: the slot-2 wiring carries the corrupt notice out of
+    /// `pending_identity_remote` — a MISSING bundle stays a clean first
+    /// contact, a CORRUPT one rides the notice naming the boundary file, so
+    /// the caller's persistence gate can skip the save (create_new can only
+    /// fail AlreadyExists) and warn the operator exactly once.
+    #[test]
+    fn pending_identity_remote_carries_the_corrupt_notice_for_slot_2() {
+        let dir = temp_dir();
+        let relay = TargetAddr::parse_str("relay.example:9000").expect("parses");
+        // Empty dir: a clean first contact — no notice.
+        let (_hash, envelope) = pending_identity_remote(&relay, Some("12345678"), Some(&dir))
+            .expect("first contact selects");
+        match envelope {
+            RemoteEnvelope::First(_, corrupt) => {
+                assert!(
+                    corrupt.is_none(),
+                    "a missing bundle must not carry a corrupt notice"
+                );
+            }
+            _ => panic!("an empty keys dir must select first contact"),
+        }
+        // CORRUPT 31-byte slot-2 secret: first contact WITH the notice,
+        // naming the slot-2 boundary file.
+        let secret = dir.join(format!(
+            "{}.sec",
+            keys::blake2_hex_name(&relay.to_string(), 2, "own-secret")
+        ));
+        std::fs::write(&secret, [0x5Cu8; 31]).expect("corrupt secret written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod");
+        }
+        let (_hash, envelope) = pending_identity_remote(&relay, Some("12345678"), Some(&dir))
+            .expect("corrupt first contact selects");
+        match envelope {
+            RemoteEnvelope::First(_, Some(problem)) => {
+                assert_eq!(
+                    problem.secret, secret,
+                    "the notice must name the slot-2 boundary file"
+                );
+                assert!(
+                    problem.detail.contains("96"),
+                    "the notice must carry the size cause: {}",
+                    problem.detail
+                );
+            }
+            _ => panic!("a corrupt bundle must carry its notice on first contact"),
+        }
     }
 }

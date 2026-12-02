@@ -22,7 +22,7 @@ use crate::config::{Config, ConfigError};
 use crate::crypto::{AnyTransport, EnvelopeKey, NoopTransport, handshake_xxpsk0};
 use crate::hello::HelloRole;
 use crate::hello::write_data_hello;
-use crate::keys::{self, Statics};
+use crate::keys::{self, CorruptStatics, PersistenceGate, Statics};
 use crate::pairing::{psk_from_code, relay_hash_of, write_pairing_hello};
 use crate::pump::{CloseReason, configure_tcp, pump, reset};
 use crate::session::{self, SessionConfig, SessionHandle};
@@ -216,18 +216,11 @@ pub async fn attach_relay_once(
 /// The material a completed FIRST contact hands back: the fresh statics (only
 /// the XXpsk0 arm ever returns Some), plus — when the persisted bundle was
 /// CORRUPT rather than missing (R-04-02) — the notice the maintainer turns
-/// into the one-shot operator warning and save suppression.
+/// into the one-shot operator warning and save suppression
+/// (`keys::PersistenceGate`).
 pub struct PairingMaterial {
     pub statics: Statics,
     pub corrupt_bundle: Option<CorruptStatics>,
-}
-
-/// The corrupt-bundle notice (R-04-02): the boundary file to name and why the
-/// load failed. The remedy is operator removal — the never-clobber contract
-/// forbids any automatic delete or overwrite.
-pub struct CorruptStatics {
-    pub secret: std::path::PathBuf,
-    pub detail: String,
 }
 
 enum Envelope {
@@ -260,8 +253,8 @@ fn pending_identity(
                 );
                 return Ok((hash, Envelope::Kk(statics)));
             }
-            keys::StaticsState::Corrupt { secret, detail } => {
-                corrupt_bundle = Some(CorruptStatics { secret, detail });
+            keys::StaticsState::Corrupt(problem) => {
+                corrupt_bundle = Some(problem);
             }
             keys::StaticsState::Missing => {}
         }
@@ -298,7 +291,11 @@ pub async fn relay_maintainer(
     loop {
         match attach_relay_once(&relay, code.as_deref(), Some(&statics_dir)).await {
             Ok((session, material)) => {
-                let (save, corrupt_notice) = gate.step(&material);
+                let (save, corrupt_notice) = gate.step(
+                    material
+                        .as_ref()
+                        .and_then(|material| material.corrupt_bundle.as_ref()),
+                );
                 if let Some(corrupt) = corrupt_notice {
                     tracing::warn!(
                         "relay statics for {relay} are corrupt ({}) — every redial re-pairs under a fresh identity until the damaged file is removed; to restore persisted reconnects run: rm {}",
@@ -340,41 +337,6 @@ pub async fn relay_maintainer(
             Err(e) => tracing::info!("relay attach failed: {e:#} (re-dial in {redial:?})"),
         }
         tokio::time::sleep(redial).await;
-    }
-}
-
-/// R-04-02 persistence gate for the maintainer loop: decides what ONE cycle
-/// does with fresh first-contact material. A corrupt bundle never saves (the
-/// never-clobber `create_new` can only fail `AlreadyExists`) and produces the
-/// action-worthy WARN exactly once per process run; a clean first contact
-/// saves as before; a KK cycle does nothing. Pure — pinned by the unit leg
-/// below without any network loop.
-#[derive(Default)]
-struct PersistenceGate {
-    corrupt_warned: bool,
-}
-
-impl PersistenceGate {
-    /// `(save, warn_once)`: whether this cycle's material should be persisted
-    /// and whether the corrupt-bundle notice must be surfaced this cycle.
-    fn step<'a>(
-        &mut self,
-        material: &'a Option<PairingMaterial>,
-    ) -> (bool, Option<&'a CorruptStatics>) {
-        match material {
-            Some(material) => match &material.corrupt_bundle {
-                Some(corrupt) => {
-                    if self.corrupt_warned {
-                        (false, None)
-                    } else {
-                        self.corrupt_warned = true;
-                        (false, Some(corrupt))
-                    }
-                }
-                None => (true, None),
-            },
-            None => (false, None),
-        }
     }
 }
 
@@ -621,70 +583,4 @@ pub async fn run(config: Config) -> Result<(), ConfigError> {
     feed.abort();
     acceptor.abort();
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    #[test]
-    fn corrupt_bundle_warns_exactly_once_and_never_saves() {
-        let mut gate = PersistenceGate::default();
-        let notice = || CorruptStatics {
-            secret: PathBuf::from("/tmp/pullpipe-keys/abc.sec"),
-            detail: "static secret must hold exactly 96 bytes (found 31)".to_string(),
-        };
-        // Cycle 1 on the corrupt bundle: NO save (create_new can only fail
-        // AlreadyExists) and the one WARN per process run fires.
-        let first = Some(PairingMaterial {
-            statics: Statics {
-                own_secret: [1u8; 32],
-                own_public: [2u8; 32],
-                peer_static: [3u8; 32],
-            },
-            corrupt_bundle: Some(notice()),
-        });
-        let (save, warned) = gate.step(&first);
-        assert!(!save, "a corrupt bundle must suppress the save attempt");
-        assert!(
-            warned.is_some(),
-            "the first corrupt cycle must raise the one-shot warning"
-        );
-        // Cycle 2 onward: still no save, and NO repeat warning — the
-        // per-cycle spam of the pre-fix loop is gone.
-        let second = Some(PairingMaterial {
-            statics: Statics {
-                own_secret: [4u8; 32],
-                own_public: [5u8; 32],
-                peer_static: [6u8; 32],
-            },
-            corrupt_bundle: Some(notice()),
-        });
-        let (save, warned) = gate.step(&second);
-        assert!(
-            !save,
-            "the corrupt bundle stays save-suppressed every cycle"
-        );
-        assert!(
-            warned.is_none(),
-            "the corruption warning must be one-shot per process run"
-        );
-        // Healthy first contact (missing bundle): saves and never warns.
-        let clean = Some(PairingMaterial {
-            statics: Statics {
-                own_secret: [7u8; 32],
-                own_public: [8u8; 32],
-                peer_static: [9u8; 32],
-            },
-            corrupt_bundle: None,
-        });
-        let (save, warned) = gate.step(&clean);
-        assert!(save, "a clean first contact must persist its statics");
-        assert!(warned.is_none(), "a clean contact must not warn");
-        // KK cycle (statics loaded): nothing to do.
-        let none: Option<PairingMaterial> = None;
-        let (save, warned) = gate.step(&none);
-        assert!(!save && warned.is_none(), "a KK cycle must be a no-op");
-    }
 }

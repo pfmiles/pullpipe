@@ -265,6 +265,14 @@ pub fn load_statics(dir: &Path, relay: &str, slot: u8) -> io::Result<Statics> {
     })
 }
 
+/// The corrupt-bundle notice (R-04-02/R-04-04): the boundary file to name and
+/// why the load failed. The remedy is operator removal — the never-clobber
+/// contract forbids any automatic delete or overwrite.
+pub struct CorruptStatics {
+    pub secret: PathBuf,
+    pub detail: String,
+}
+
 /// What a persisted-bundle probe found (D-04-06 / R-04-02): a MISSING bundle
 /// is a genuine first contact and may be created by `save_statics`; a CORRUPT
 /// bundle exists but failed load validation — under the never-clobber
@@ -278,9 +286,10 @@ pub enum StaticsState {
     /// No bundle on disk — first contact; a save may create it.
     Missing,
     /// The secret exists but the bundle is invalid (wrong size, drifted
-    /// permissions, unreadable mate files): `secret` is the file to remove to
-    /// restore persisted reconnects, `detail` carries the load failure.
-    Corrupt { secret: PathBuf, detail: String },
+    /// permissions, unreadable mate files): `problem.secret` is the file to
+    /// remove to restore persisted reconnects, `problem.detail` carries the
+    /// load failure.
+    Corrupt(CorruptStatics),
 }
 
 /// Probe the persisted bundle for one attach, distinguishing corrupt from
@@ -290,11 +299,45 @@ pub fn probe_statics(dir: &Path, relay: &str, slot: u8) -> StaticsState {
     let secret = statics_secret_path(dir, relay, slot);
     match load_statics(dir, relay, slot) {
         Ok(statics) => StaticsState::Loaded(statics),
-        Err(detail) if secret.exists() => StaticsState::Corrupt {
+        Err(detail) if secret.exists() => StaticsState::Corrupt(CorruptStatics {
             secret,
             detail: detail.to_string(),
-        },
+        }),
         Err(_) => StaticsState::Missing,
+    }
+}
+
+/// R-04-02/R-04-04 persistence gate shared by BOTH maintainer loops: decides
+/// what one cycle does with a fresh first-contact material. A corrupt bundle
+/// (`Some(notice)`) never saves — the never-clobber `create_new` can only
+/// fail `AlreadyExists` — and produces the actionable WARN exactly once per
+/// process run; a healthy material saves as before. Pure — pinned by the
+/// unit leg below without any network loop.
+#[derive(Default)]
+pub struct PersistenceGate {
+    corrupt_warned: bool,
+}
+
+impl PersistenceGate {
+    /// `(save, warn_once)`: whether this cycle's material should be persisted
+    /// and whether the corrupt-bundle notice must be surfaced this cycle.
+    /// `None` is the non-corrupt case (clean first contact or KK cycle —
+    /// whether a save actually happens is the caller's material check).
+    pub fn step<'a>(
+        &mut self,
+        corrupt: Option<&'a CorruptStatics>,
+    ) -> (bool, Option<&'a CorruptStatics>) {
+        match corrupt {
+            Some(problem) => {
+                if self.corrupt_warned {
+                    (false, None)
+                } else {
+                    self.corrupt_warned = true;
+                    (false, Some(problem))
+                }
+            }
+            None => (true, None),
+        }
     }
 }
 
@@ -447,14 +490,15 @@ mod tests {
             fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).expect("chmod");
         }
         match probe_statics(&dir, relay, 1) {
-            StaticsState::Corrupt {
-                secret: reported,
-                detail,
-            } => {
-                assert_eq!(reported, secret, "the notice must name the boundary file");
+            StaticsState::Corrupt(problem) => {
+                assert_eq!(
+                    problem.secret, secret,
+                    "the notice must name the boundary file"
+                );
                 assert!(
-                    detail.contains("96"),
-                    "the notice must carry the size cause: {detail}"
+                    problem.detail.contains("96"),
+                    "the notice must carry the size cause: {}",
+                    problem.detail
                 );
             }
             _ => panic!("a present-but-invalid bundle must probe Corrupt"),
@@ -492,5 +536,44 @@ mod tests {
             }
             _ => panic!("a valid bundle must probe Loaded"),
         }
+    }
+
+    /// R-04-02/R-04-04: the shared persistence gate — a corrupt bundle warns
+    /// exactly once per process run and is never saved (create_new can only
+    /// fail AlreadyExists); a healthy material saves and never warns.
+    #[test]
+    fn persistence_gate_warns_exactly_once_and_never_saves() {
+        let mut gate = PersistenceGate::default();
+        let notice = || CorruptStatics {
+            secret: PathBuf::from("/tmp/pullpipe-keys/abc.sec"),
+            detail: "static secret must hold exactly 96 bytes (found 31)".to_string(),
+        };
+        // Cycle 1 on the corrupt bundle: NO save, and the one WARN fires.
+        let first = notice();
+        let (save, warned) = gate.step(Some(&first));
+        assert!(!save, "a corrupt bundle must suppress the save attempt");
+        assert!(
+            warned.is_some(),
+            "the first corrupt cycle must raise the one-shot warning"
+        );
+        // Cycle 2 onward: still no save, NO repeat warning — the per-cycle
+        // spam of the pre-fix loops is gone.
+        let second = notice();
+        let (save, warned) = gate.step(Some(&second));
+        assert!(
+            !save,
+            "the corrupt bundle stays save-suppressed every cycle"
+        );
+        assert!(
+            warned.is_none(),
+            "the corruption warning must be one-shot per process run"
+        );
+        // Healthy first contact (missing bundle): saves and never warns.
+        let (save, warned) = gate.step(None);
+        assert!(save, "a clean first contact must persist its statics");
+        assert!(warned.is_none(), "a clean contact must not warn");
+        // Same answer each non-corrupt cycle — the gate holds no other state.
+        let (save, warned) = gate.step(None);
+        assert!(save && warned.is_none(), "non-corrupt cycles stay clean");
     }
 }
