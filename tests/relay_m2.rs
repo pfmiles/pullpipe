@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use pullpipe::cli::RelayArgs;
 use pullpipe::hello::HelloRole;
 use pullpipe::pairing::{relay_hash_of, write_pairing_hello};
+use pullpipe::relay::RelayConfig;
 
 mod relay_m2 {
     use super::*;
@@ -237,4 +238,144 @@ mod relay_m2 {
 
         relay.abort();
     }
+
+    /// Anti-abuse fixture membranes (RelayConfig): millisecond-scale TTL,
+    /// small caps, and a 150 ms feedback delay — the locked production values
+    /// ride `RelayConfig::production()`, these are for the fixtures only.
+    fn abuse_cfg(ttl_ms: u64, pending: usize, conn_per_min: u32, delay_ms: u64) -> RelayConfig {
+        RelayConfig {
+            hello_timeout: Duration::from_secs(5),
+            ttl: Duration::from_millis(ttl_ms),
+            max_pending_per_ip: pending,
+            max_conn_per_ip_per_min: conn_per_min,
+            feedback_delay: Duration::from_millis(delay_ms),
+        }
+    }
+
+    /// Spawn `serve_relay` over a fixture-owned listener (no bind race — the
+    /// listener is bound before the relay starts).
+    fn spawn_serve_relay(cfg: RelayConfig) -> (tokio::task::JoinHandle<()>, u16) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("ephemeral bind must succeed");
+        listener.set_nonblocking(true).expect("nonblocking mode");
+        let port = listener.local_addr().expect("local addr").port();
+        let listener = tokio::net::TcpListener::from_std(listener)
+            .expect("listener into tokio must succeed");
+        (
+            tokio::spawn(async move { pullpipe::relay::serve_relay(listener, cfg).await }),
+            port,
+        )
+    }
+
+    /// Measure the exact delay from hello-send to rejection-frame-arrival
+    /// (the constant-time feedback membrane's observable).
+    async fn measure_feedback(port: u16, role: HelloRole, hash: &[u8; 16], name: &str) -> Duration {
+        let mut sock = connect_retry(port, name).await;
+        let start = tokio::time::Instant::now();
+        write_pairing_hello(&mut sock, role, hash)
+            .await
+            .expect("hello write");
+        let mut byte = [0u8; 1];
+        tokio::time::timeout(Duration::from_secs(5), sock.read(&mut byte))
+            .await
+            .unwrap_or_else(|_| panic!("{name}: rejection frame never arrived"));
+        let elapsed = start.elapsed();
+        assert_eq!(byte[0], 0x00, "{name}: the rejection frame must be 0x00");
+        elapsed
+    }
+
+    /// RELY-02 feedback equality: the replay arm and the same-role arm answer
+    /// with the SAME frame after the SAME delay, and every arm sleeps at
+    /// least the injected feedback delay.
+    #[tokio::test]
+    async fn feedback_equal_and_bounded() {
+        let (serve, port) = spawn_serve_relay(abuse_cfg(60_000, 10, 1000, 150));
+        let hash = relay_hash_of(CODE);
+
+        // Pair the code once so the replay arm is armed (consumed marker).
+        let a = present(port, HelloRole::Remote, &hash, "feedback").await;
+        let b = present(port, HelloRole::Local, &hash, "feedback").await;
+        let replay = measure_feedback(port, HelloRole::Local, &hash, "feedback: replay").await;
+
+        // Same-role collision arm.
+        let h2 = relay_hash_of("8765-4321");
+        let c = present(port, HelloRole::Remote, &h2, "feedback: role law").await;
+        let same_role = measure_feedback(port, HelloRole::Remote, &h2, "feedback: role law").await;
+
+        drop((a, b, c));
+        assert!(
+            replay >= Duration::from_millis(150),
+            "feedback: replay arm answered too fast ({replay:?}) — the fixed delay is missing"
+        );
+        assert!(
+            same_role >= Duration::from_millis(150),
+            "feedback: same-role arm answered too fast ({same_role:?}) — the fixed delay is missing"
+        );
+        let drift = replay.abs_diff(same_role);
+        assert!(
+            drift <= Duration::from_millis(60),
+            "feedback: arm delays differ by {drift:?} — the constant-time feedback contract is broken"
+        );
+        serve.abort();
+    }
+
+    /// RELY-02 TTL: a pending slot older than the injected TTL is swept (timer
+    /// arm + lazy arm both fire) and its holder receives the uniform expiry
+    /// frame — expiry is a pairing failure like any other.
+    #[tokio::test]
+    async fn ttl_expiry_frames_the_holder() {
+        let (serve, port) = spawn_serve_relay(abuse_cfg(300, 10, 1000, 30));
+        let hash = relay_hash_of(CODE);
+        let mut holder = present(port, HelloRole::Local, &hash, "ttl").await;
+        let start = tokio::time::Instant::now();
+        let mut byte = [0u8; 1];
+        tokio::time::timeout(Duration::from_secs(5), holder.read(&mut byte))
+            .await
+            .unwrap_or_else(|_| panic!("ttl: the expired pending holder never received its frame"));
+        assert_eq!(byte[0], 0x00, "ttl: expiry must send the uniform 0x00 frame");
+        assert!(
+            start.elapsed() >= Duration::from_millis(300),
+            "ttl: the expiry frame arrived before the TTL elapsed"
+        );
+        serve.abort();
+    }
+
+    /// RELY-02 pending cap: at most the injected count of unmatched slots per
+    /// source IP — the next hello takes the identical rejection frame (no
+    /// queue, no hang).
+    #[tokio::test]
+    async fn pending_cap_rejects_extra() {
+        let (serve, port) = spawn_serve_relay(abuse_cfg(60_000, 2, 1000, 30));
+        let h1 = relay_hash_of("1111-1111");
+        let h2 = relay_hash_of("2222-2222");
+        let h3 = relay_hash_of("3333-3333");
+        let p1 = present(port, HelloRole::Local, &h1, "pending cap").await;
+        let p2 = present(port, HelloRole::Local, &h2, "pending cap").await;
+        expect_rejection(
+            present(port, HelloRole::Local, &h3, "pending cap").await,
+            "pending cap: the 3rd pending",
+        )
+        .await;
+        drop((p1, p2));
+        serve.abort();
+    }
+
+    /// RELY-02 connection cap: more than the injected per-minute acceptance
+    /// count from one IP is rejected identically (the cap counts accepted
+    /// hellos before registration).
+    #[tokio::test]
+    async fn conn_cap_rejects_extra() {
+        let (serve, port) = spawn_serve_relay(abuse_cfg(60_000, 100, 3, 30));
+        let p1 = present(port, HelloRole::Local, &relay_hash_of("4444-4444"), "conn cap").await;
+        let p2 = present(port, HelloRole::Local, &relay_hash_of("5555-5555"), "conn cap").await;
+        let p3 = present(port, HelloRole::Local, &relay_hash_of("6666-6666"), "conn cap").await;
+        expect_rejection(
+            present(port, HelloRole::Local, &relay_hash_of("7777-7777"), "conn cap").await,
+            "conn cap: the 4th connection within the window",
+        )
+        .await;
+        drop((p1, p2, p3));
+        serve.abort();
+    }
+
 }
