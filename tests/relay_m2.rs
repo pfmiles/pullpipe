@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 
 use pullpipe::cli::RelayArgs;
 use pullpipe::hello::HelloRole;
-use pullpipe::pairing::{read_pairing_hello, relay_hash_of, write_pairing_hello};
+use pullpipe::pairing::{relay_hash_of, write_pairing_hello};
 
 mod relay_m2 {
     use super::*;
@@ -113,8 +113,8 @@ mod relay_m2 {
         let relay = spawn_relay(port);
         let hash = relay_hash_of(CODE);
 
-        let mut a = present(port, HelloRole::Remote, &hash, "relay_splice").await;
-        let mut b = present(port, HelloRole::Local, &hash, "relay_splice").await;
+        let a = present(port, HelloRole::Remote, &hash, "relay_splice").await;
+        let b = present(port, HelloRole::Local, &hash, "relay_splice").await;
 
         // B→A leg (distinctive payload: any swap reads as a mismatch).
         let mut a_reading = a;
@@ -123,7 +123,8 @@ mod relay_m2 {
         let mut got = vec![0u8; PAYLOAD_B.len()];
         tokio::time::timeout(Duration::from_secs(10), a_reading.read_exact(&mut got))
             .await
-            .unwrap_or_else(|_| panic!("relay_splice: A never received B's bytes — no splice"));
+            .expect("relay_splice: A never received B's bytes — no splice")
+            .expect("relay_splice: A read failed");
         assert_eq!(
             got, PAYLOAD_B,
             "relay_splice: B->A bytes must cross the splice byte-identically"
@@ -134,7 +135,8 @@ mod relay_m2 {
         let mut got = vec![0u8; PAYLOAD_A.len()];
         tokio::time::timeout(Duration::from_secs(10), b_writing.read_exact(&mut got))
             .await
-            .unwrap_or_else(|_| panic!("relay_splice: B never received A's bytes — one-way splice"));
+            .expect("relay_splice: B never received A's bytes — one-way splice")
+            .expect("relay_splice: B read failed");
         assert_eq!(
             got, PAYLOAD_A,
             "relay_splice: A->B bytes must cross the splice byte-identically"
