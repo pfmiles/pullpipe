@@ -20,6 +20,7 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use futures::FutureExt;
 use futures::io::{AsyncRead as FAsyncRead, AsyncWrite as FAsyncWrite};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -474,6 +475,43 @@ fn teardown_session(drive: &tokio::task::JoinHandle<()>) {
     drive.abort();
 }
 
+/// Shared inbound handling for the drive loop's two poll sites (the select
+/// arm and the tick's drain-first poll): register a new stream with the
+/// bounded registry, or treat a yamux error/EOF as session death (D-01).
+/// Returns `Break(())` when the drive task must exit (the poison flag has
+/// already been flipped); `Continue(())` otherwise.
+fn on_inbound(
+    stream: Option<Result<Stream, yamux::ConnectionError>>,
+    streams_tx: &mut mpsc::Sender<Stream>,
+    alive: &Arc<AtomicBool>,
+    alive_tx: &watch::Sender<bool>,
+) -> std::ops::ControlFlow<()> {
+    match stream {
+        Some(Ok(stream)) => match streams_tx.try_reserve() {
+            Ok(permit) => {
+                permit.send(stream);
+                std::ops::ControlFlow::Continue(())
+            }
+            Err(_) => {
+                // Bounded registry (Shared Pattern 7): no consumer capacity →
+                // the newcomer is dropped without poll_close → RST (fail-fast).
+                tracing::info!("stream registry full/closed; reset inbound stream");
+                std::ops::ControlFlow::Continue(())
+            }
+        },
+        Some(Err(e)) => {
+            tracing::info!("yamux connection error — session dead: {e} (D-01)");
+            poison(alive, alive_tx);
+            std::ops::ControlFlow::Break(())
+        }
+        None => {
+            tracing::info!("yamux connection closed — session dead (D-01)");
+            poison(alive, alive_tx);
+            std::ops::ControlFlow::Break(())
+        }
+    }
+}
+
 /// The ONE drive task per session (RESEARCH Pattern 1): a biased select of the
 /// heartbeat tick, the inbound-stream poll, and the open-command channel.
 /// `poll_next_inbound` returning `Ok(None)` or `Err` is the session-death
@@ -485,7 +523,7 @@ async fn drive_task(
     plain: Compat<TcpStream>,
     cfg: yamux::Config,
     mode: Mode,
-    streams_tx: mpsc::Sender<Stream>,
+    mut streams_tx: mpsc::Sender<Stream>,
     mut cmd_rx: mpsc::UnboundedReceiver<DriveCmd>,
     alive: Arc<AtomicBool>,
     alive_tx: watch::Sender<bool>,
@@ -504,6 +542,11 @@ async fn drive_task(
     // the session, dropped exactly at teardown.
     let mut _control: Option<Stream> = None;
     let mut hb = tokio::time::interval(timings.hb_interval);
+    // One evaluation per real silence, not one per scheduled tick: the default
+    // `Burst` re-fires every deadline a runtime stall skipped, and three
+    // back-to-back catch-up ticks are exactly how one ~45 s stall fabricated
+    // three "silent windows" on a healthy session (ubuntu CI false-death).
+    hb.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut first_tick = true;
     let mut misses: u32 = 0;
     loop {
@@ -516,14 +559,32 @@ async fn drive_task(
                     // instant (its stamp was just written anyway).
                     first_tick = false;
                 } else {
+                    // Drain already-buffered wire bytes BEFORE judging the
+                    // window: the peer's pings queued in the kernel during a
+                    // runtime stall refresh the stamp, so a healthy session
+                    // congested for one stall must never read as three silent
+                    // windows (D-03/D-04 idle survival). The poll alone reads
+                    // whatever the socket buffer holds, even when it returns
+                    // Pending for want of a full stream.
+                    if let Some(inbound) = poll_fn(|cx| conn.poll_next_inbound(cx)).now_or_never() {
+                        if on_inbound(inbound, &mut streams_tx, &alive, &alive_tx).is_break() {
+                            return;
+                        }
+                    }
                     // A miss = one FULL silent window with zero inbound or
                     // outbound traffic (OQ1/A6 — pongs are not observable, so
-                    // byte freshness is the honest signal).
+                    // byte freshness is the honest signal). Count the MEASURED
+                    // elapsed windows, not evaluations: with Skip one stall
+                    // yields one tick, and a long silence is its own width in
+                    // windows — burst counting fabricated a death from a
+                    // single stall (D-03/D-04 semantics unchanged: 3 full
+                    // silent windows of wire truth still poison).
                     let age = tokio::time::Instant::now().saturating_duration_since(
                         stamp_instant(last_activity.load(Ordering::Relaxed)),
                     );
                     if age >= timings.hb_interval {
-                        misses += 1;
+                        let windows = age.as_millis() / timings.hb_interval.as_millis();
+                        misses = misses.saturating_add(windows.min(u32::MAX as u128) as u32);
                         if misses >= HEARTBEAT_MISSES {
                             tracing::info!(
                                 "session heartbeat dead after {misses} consecutive silent windows — tearing down (D-03/D-04)"
@@ -541,28 +602,8 @@ async fn drive_task(
                 tokio::task::yield_now().await;
             }
             inbound = poll_fn(|cx| conn.poll_next_inbound(cx)) => {
-                match inbound {
-                    Some(Ok(stream)) => {
-                        match streams_tx.try_reserve() {
-                            Ok(permit) => permit.send(stream),
-                            Err(_) => {
-                                // Bounded registry (Shared Pattern 7): no
-                                // consumer capacity → the newcomer is dropped
-                                // without poll_close → RST (fail-fast).
-                                tracing::info!("stream registry full/closed; reset inbound stream");
-                            }
-                        }
-                    }
-                    Some(Err(e)) => {
-                        tracing::info!("yamux connection error — session dead: {e} (D-01)");
-                        poison(&alive, &alive_tx);
-                        return;
-                    }
-                    None => {
-                        tracing::info!("yamux connection closed — session dead (D-01)");
-                        poison(&alive, &alive_tx);
-                        return;
-                    }
+                if on_inbound(inbound, &mut streams_tx, &alive, &alive_tx).is_break() {
+                    return;
                 }
             }
             Some(cmd) = cmd_rx.recv() => {
