@@ -2,6 +2,7 @@ pub mod cli;
 pub mod config;
 pub mod crypto;
 pub mod hello;
+pub mod keys;
 pub mod local;
 pub mod logging;
 pub mod pairing;

@@ -347,4 +347,21 @@ mod cli_surface {
             "deny_unknown_fields must still reject unknown TOML keys"
         );
     }
+
+    #[test]
+    fn key_file_and_no_encrypt_flags_parse_on_both_roles() {
+        // --key-file parses as a path and --no-encrypt as a bool on both roles
+        // (help exits 0 once the flags exist).
+        for (role, extra) in [
+            ("local", &["--listen", "127.0.0.1:54321", "--target", "db.internal:5432"][..]),
+            ("remote", &["--connect", "127.0.0.1:9000"][..]),
+        ] {
+            let mut cmd = pullpipe();
+            cmd.arg(role)
+                .args(extra)
+                .args(["--key-file", "/tmp/pp-test.key", "--no-encrypt", "--help"]);
+            cmd.assert().success();
+        }
+    }
+
 } // mod cli_surface
