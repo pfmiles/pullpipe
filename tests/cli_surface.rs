@@ -376,4 +376,24 @@ mod cli_surface {
             cmd.assert().success();
         }
     }
+
+    #[test]
+    fn relay_flag_parses_on_local() {
+        // D-04-01: the local role names the relay address it will attach to
+        // when a pairing code is present (--relay REF on the local surface).
+        pullpipe()
+            .args([
+                "local",
+                "--listen",
+                "127.0.0.1:54321",
+                "--target",
+                "db.internal:5432",
+                "--relay",
+                "relay.example:9000",
+                "--help",
+            ])
+            .assert()
+            .success();
+    }
+
 } // mod cli_surface
