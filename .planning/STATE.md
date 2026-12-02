@@ -5,10 +5,10 @@ current_phase: 04
 current_phase_name: Relay + Pairing + Crypto + Reconnect (M2)
 status: executing
 stopped_at: Completed 04-04-PLAN.md
-last_updated: "2026-12-02T14:39:44.593Z"
+last_updated: "2026-12-02T14:40:26.541Z"
 last_activity: 2026-12-02
 last_activity_desc: Phase 04 execution started
-state_head: d1aa47ab14b5c5519b1c48ce8d396c57aad071fb
+state_head: c437d95e1eb6fad8ec393399acda1d9e38cc16f0
 progress:
   total_phases: 5
   completed_phases: 3
@@ -136,6 +136,7 @@ Recent decisions affecting current work:
 - [Phase 04]: run() resolves the direct-mode keyfile lazily per mode; relay mode never touches it
 - [Phase 04]: in-process fixtures assemble production internals; run ctrl-c cannot register under a test runtime
 - [Phase 04]: statics-writing call sites deferred to 04-05; keys module and fixtures shipped here
+- [Phase 04]: the relay flag lives on LocalArgs only; remote names the relay via connect and pair-code
 
 ### Pending Todos
 
