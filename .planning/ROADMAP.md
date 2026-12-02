@@ -97,7 +97,7 @@ Plans:
 **Plans**: 04-01, 04-02, 04-03, 04-04, 04-05 (5 plans, 0 executed)
 Plans:
 **Wave 1**
-- [ ] 04-01-PLAN.md — Envelope tracer: deps promoted at exact pins, Noise below yamux, session seam generalized, direct mode encrypted by default
+- [x] 04-01-PLAN.md — Envelope tracer: deps promoted at exact pins, Noise below yamux, session seam generalized, direct mode encrypted by default
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 04-02-PLAN.md — Dumb relay data plane: pairing registry, hash-only single-use splice, anti-abuse caps, RELY-01 structural + CI gates
@@ -147,5 +147,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 | 1. Scaffolding & Toolchain | 4/4 | Complete    | 2026-10-23 |
 | 2. Direct Mode (M0) | 3/3 | Complete    | 2026-12-01 |
 | 3. Multiplexing & Concurrency (M1) | 3/3 | Complete    | 2026-12-02 |
-| 4. Relay + Pairing + Crypto + Reconnect (M2) | TBD | Not started | - |
+| 4. Relay + Pairing + Crypto + Reconnect (M2) | 1/5 | In Progress | - |
 | 5. Polish (M3) | TBD | Not started | - |

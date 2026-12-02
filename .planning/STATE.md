@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 04
 current_phase_name: Relay + Pairing + Crypto + Reconnect (M2)
 status: executing
-stopped_at: Phase 03 complete, ready to plan Phase 4
-last_updated: "2026-12-02T11:38:53.827Z"
+stopped_at: Completed 04-01-PLAN.md
+last_updated: "2026-12-02T13:07:09.316Z"
 last_activity: 2026-12-02
-last_activity_desc: Phase 03 complete, transitioned to Phase 4
-state_head: 95b03fdd7ad254c1b91f919fda26259ce4e9b87d
+last_activity_desc: Phase 04 execution started
+state_head: 2e472b2aebacacde66c867cd974ec08b619ef1b7
 progress:
   total_phases: 5
   completed_phases: 3
   total_plans: 15
-  completed_plans: 10
+  completed_plans: 11
 milestone_name: milestone
 ---
 
@@ -25,14 +25,14 @@ See: .planning/PROJECT.md (updated 2026-11-30)
 
 **Core value:** T1–T6 透明性清单是"能转发起就行"与本工具之差的全部所在——TCP 语义完整保真(half-close 逐向传播、FIN/RST 区分、TCP_NODELAY、流级流控、远端解析、断线重连)
 
-**Current focus:** Phase 03 — Multiplexing & Concurrency (M1)
+**Current focus:** Phase 04 — Relay + Pairing + Crypto + Reconnect (M2)
 
 ## Current Position
 
-Phase: 04 (Relay + Pairing + Crypto + Reconnect (M2)) — READY TO EXECUTE
-Plan: Not started
+Phase: 04 (Relay + Pairing + Crypto + Reconnect (M2)) — EXECUTING
+Plan: 2 of 5
 Status: Ready to execute
-Last activity: 2026-12-02 — Phase 03 complete, transitioned to Phase 4
+Last activity: 2026-12-02 — Phase 04 execution started
 
 Progress: [██████░░░░] 60% · [░░░░░░░░░░░░░░░░░░░░] 7/7 plans
 
@@ -72,6 +72,7 @@ Progress: [██████░░░░] 60% · [░░░░░░░░░�
 | Phase 03 P03-01 | 2880 | 3 tasks | 9 files |
 | Phase 03 P03-02 | 1020 | 3 tasks | 2 files |
 | Phase 03 P03-03 | 739 | 3 tasks | 1 files |
+| Phase 04 P01 | 64 min | 3 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -114,6 +115,10 @@ Recent decisions affecting current work:
 - [Phase 03]: heartbeat_dead_peer's idle leg runs at the PRODUCTION 15 s cadence: yamux 0.14.1's internal RTT sampler paces PINGs at one per 10 s (rtt.rs PING_INTERVAL + single-in-flight, vendored-source verified), so sub-second heartbeat windows carry zero pings and cannot honestly demonstrate ping-refreshed idle survival — the fast injected 50 ms/150 ms profile is the death-leg/WR-06 profile, production pacing is the idle profile
 - [Phase 03]: The 03-02 corpse injector is now ONE shared helper (spawn_silent_death_remote: control hello, drain-to-health, mem::forget) — session_death_resets_all re-rides it unchanged in structure and stays green, so the three death-class fixtures cannot drift
 - [Phase 03]: src/local.rs needs no tightening: the shipped 03-01 D-05 gate (is_fresh single-atomic read + reset on the stale branch) passed the WR-06 fixture untouched — the plan's only-if-defective edit was not triggered
+- [Phase 04]: u16-BE length frame on every Noise message — snow decrypts whole buffers; ciphertext<=65535 keeps yamux MAXMSGLEN parity
+- [Phase 04]: psk0 builder slot is 0, not 3 — snow tokenizes Noise_XXpsk0 to Token::Psk(0) (RESEARCH A1 resolved by unit leg)
+- [Phase 04]: handshake_xxpsk0 consumes the stream by value — the wrapper must own what it drives
+- [Phase 04]: handshake legs bounded (READY_WAIT local / WR-02 remote) to preserve D-09/D-05 liveness
 
 ### Pending Todos
 
@@ -139,6 +144,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-01T16:34:32.862Z
-Stopped at: Phase 03 complete, ready to plan Phase 4
+Last session: 2026-12-02T13:07:08.330Z
+Stopped at: Completed 04-01-PLAN.md
 Resume file: None
