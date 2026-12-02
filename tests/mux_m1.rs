@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::{self, Write as _};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
@@ -61,6 +61,23 @@ mod mux_m1 {
             .local_addr()
             .expect("bound listener has a local addr");
         (listener, addr)
+    }
+
+    /// CRYP-04 provisioning for the production-glue fixture: one unique 32-byte
+    /// temp keyfile read through the production `read_direct_psk` — both roles
+    /// of `concurrent_accepts` derive the SAME PSK from the ONE file.
+    fn temp_psk() -> zeroize::Zeroizing<[u8; 32]> {
+        static KEY_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = KEY_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("pullpipe-mux-fixture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp key dir must exist");
+        let path = dir.join(format!("pullpipe-mux-{}.key", seq));
+        let mut bytes = [0u8; 32];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(37).wrapping_add(seq as u8).wrapping_add(1);
+        }
+        std::fs::write(&path, bytes).expect("temp keyfile write must succeed");
+        pullpipe::crypto::read_direct_psk(&path).expect("temp keyfile must hold 32 bytes")
     }
 
     /// Injected TargetResolver (D-09 seam, direct_m0 donor shape): fixed
@@ -599,7 +616,14 @@ mod mux_m1 {
             l2_count.fetch_add(1, Ordering::SeqCst);
             AcceptKind::Ready
         }));
-        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx));
+        // CRYP-04: the production session-acceptor glue opens every ready dial
+        // with the Noise INITIATOR (encrypted by default) — one temp keyfile
+        // supplies both roles' PSK; the remote counterpart below answers as the
+        // RESPONDER (D-04-04 role rule). Everything downstream — the MUX-03
+        // concurrency assertions — is byte-identical.
+        let psk = temp_psk();
+        let psk_remote = psk.clone();
+        let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx, psk));
         let serve_handle = tokio::spawn(serve(
             client_rx,
             session_rx,
@@ -622,15 +646,22 @@ mod mux_m1 {
                         continue;
                     }
                     let peer = sock.peer_addr().ok();
-                    if let Ok(session) = session::establish(
-                        sock,
-                        peer,
-                        session::yamux_config(),
-                        SessionConfig::production(),
-                    )
-                    .await
-                    {
-                        serve_data_streams(Arc::new(session), resolver.clone()).await;
+                    // The responder half of the encrypted envelope (role rule:
+                    // local speaks first in both modes).
+                    match pullpipe::crypto::handshake_xxpsk0(sock, &psk_remote, false).await {
+                        Ok(wrapped) => {
+                            if let Ok(session) = session::establish(
+                                wrapped,
+                                peer,
+                                session::yamux_config(),
+                                SessionConfig::production(),
+                            )
+                            .await
+                            {
+                                serve_data_streams(Arc::new(session), resolver.clone()).await;
+                            }
+                        }
+                        Err(_) => {} // failed handshake → fixed-rhythm re-dial
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;

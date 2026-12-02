@@ -11,10 +11,12 @@
 //! stream, and `NoiseTransport` only exists post-handshake.
 
 use std::io;
+use std::path::Path;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use zeroize::Zeroizing;
 
 /// Phase-1 locked first-contact pattern (D-04-06): PSK = the pairing-KDF output
 /// (relay mode) or the 32-byte keyfile contents (direct mode, CRYP-04).
@@ -65,6 +67,57 @@ async fn read_frame<S: AsyncRead + Unpin>(io: &mut S) -> io::Result<Vec<u8>> {
     Ok(msg)
 }
 
+/// D-04-07 direct-mode keyfile default path: unix = $XDG_CONFIG_HOME/pullpipe/
+/// keys/pullpipe-direct.key, else ~/.config/…; Windows = %APPDATA%/pullpipe/…
+/// — the config.rs XDG/APPDATA branch re-encoded (04-03 completes the
+/// `--key-file` override / auto-generation UX; this is the 32-byte raw-file
+/// contract, the PSK provider of bytes).
+pub fn default_direct_key_path() -> io::Result<std::path::PathBuf> {
+    if cfg!(windows) {
+        let appdata = std::env::var_os("APPDATA").ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "APPDATA is not set; cannot resolve the direct-mode keyfile path",
+            )
+        })?;
+        return Ok(std::path::PathBuf::from(appdata)
+            .join("pullpipe")
+            .join("keys")
+            .join("pullpipe-direct.key"));
+    }
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "neither XDG_CONFIG_HOME nor HOME is set; cannot resolve the direct-mode keyfile path",
+            )
+        })?;
+    Ok(dir
+        .join("pullpipe")
+        .join("keys")
+        .join("pullpipe-direct.key"))
+}
+
+/// Read the direct-mode PSK: high-entropy 32-byte raw-file contents used
+/// AS-IS (no KDF wrapper — CRYP-04). Any other length is rejected closed.
+pub fn read_direct_psk(path: &Path) -> io::Result<Zeroizing<[u8; 32]>> {
+    let bytes = std::fs::read(path)?;
+    if bytes.len() != 32 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "direct-mode keyfile must hold exactly 32 bytes (found {})",
+                bytes.len()
+            ),
+        ));
+    }
+    let mut psk = Zeroizing::new([0u8; 32]);
+    psk.copy_from_slice(&bytes);
+    Ok(psk)
+}
+
 /// Complete a `NOISE_XX_PSK0` handshake over `io` and hand back the framed
 /// transport wrapper. `initiator` picks the Noise role (D-04-04 role rule: the
 /// LOCAL role is the initiator in both modes; the TCP dialing/accepting side is
@@ -87,7 +140,10 @@ where
             .parse()
             .expect("locked Phase-1 Noise pattern is a valid pattern string"),
     )
-    .psk(3, psk) // PSK slot 3 = psk0 (D-04-06; the builder validates the slot)
+    .psk(0, psk) // psk0 → Token::Psk(0) → builder slot 0 (verified against
+    // vendored snow 0.10: apply_psk_modifier inserts Psk(0) for "psk0"; a
+    // slot-3 setting is rejected at handshake time with MissingPsk — RESEARCH
+    // A1 resolved by the blessing unit test, not by trusting the assumption)
     .map_err(snow_err)?;
     let keypair = builder
         .generate_keypair()
@@ -110,7 +166,7 @@ where
     } else {
         [false, true, false]
     };
-    for write_now in turns {
+    for (idx, write_now) in turns.into_iter().enumerate() {
         if write_now {
             let n = hs.write_message(&[], &mut out).map_err(snow_err)?;
             write_frame(&mut io, &out[..n]).await?;
@@ -173,17 +229,37 @@ impl<S> NoiseTransport<S> {
     }
 }
 
+impl<S> std::fmt::Debug for NoiseTransport<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NoiseTransport")
+            .field("pending", &self.pending.len())
+            .field("closed", &self.closed)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<S: AsyncRead + AsyncWrite + Unpin> NoiseTransport<S> {
-    /// Encrypt the staged plaintext chunk into exactly one ciphertext frame.
+    /// Encrypt the staged plaintext chunk into exactly one FRAMED ciphertext
+    /// message: `[u16-BE ciphertext len][ciphertext]` — the same frame shape
+    /// the reader's header/body state machine consumes.
     fn encrypt_staged(&mut self) -> io::Result<()> {
         if self.out_plain.is_empty() {
             return Ok(());
         }
+        // snow writes the ciphertext INTO the scratch: size it to
+        // payload + TAGLEN (≤ 65535 by MAX_PLAIN), then truncate to the
+        // written length and prefix the u16-BE frame header.
+        self.out_cipher.clear();
+        self.out_cipher.resize(2, 0);
+        let start = self.out_cipher.len();
+        self.out_cipher
+            .resize(start + self.out_plain.len() + 16, 0);
         let n = self
             .state
-            .write_message(&self.out_plain, &mut self.out_cipher)
+            .write_message(&self.out_plain, &mut self.out_cipher[start..])
             .map_err(snow_err)?;
-        self.out_cipher.truncate(n);
+        self.out_cipher.truncate(start + n);
+        self.out_cipher[0..2].copy_from_slice(&(n as u16).to_be_bytes());
         self.out_plain.clear();
         Ok(())
     }
@@ -257,6 +333,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> NoiseTransport<S> {
                             }
                             *filled += got;
                             if *filled == buf.len() {
+                                // snow decrypts IN PLACE: the payload buffer
+                                // must already hold ciphertext_len − TAGLEN
+                                // bytes before read_message writes into it.
+                                self.pending.resize(buf.len() - 16, 0);
                                 let n = self.state.read_message(buf, &mut self.pending).map_err(
                                     |_| {
                                         io::Error::new(
@@ -389,5 +469,148 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for NoiseTransport<S> {
             // Half-close propagation (T1 chain): flush, then the underlay FIN.
             return Pin::new(&mut self.inner).poll_shutdown(cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn test_psk() -> [u8; 32] {
+        let mut psk = [0u8; 32];
+        for (i, b) in psk.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(7).wrapping_add(3);
+        }
+        psk
+    }
+
+    /// Drive two handshakes over one duplex and return both wrapped transports
+    /// (initiator first, responder second, by the role rule).
+    async fn handshake_pair(
+        pipsk: &[u8; 32],
+        upsk: &[u8; 32],
+    ) -> io::Result<(NoiseTransport<tokio::io::DuplexStream>, NoiseTransport<tokio::io::DuplexStream>)>
+    {
+        let (a, b) = tokio::io::duplex(1 << 20);
+        let (pa, pb) = (*pipsk, *upsk);
+        let initiator = tokio::spawn(async move { handshake_xxpsk0(a, &pa, true).await });
+        let responder = tokio::spawn(async move { handshake_xxpsk0(b, &pb, false).await });
+        let initiator = initiator.await.expect("initiator task must not panic")?;
+        let responder = responder.await.expect("responder task must not panic")?;
+        Ok((initiator, responder))
+    }
+
+    #[tokio::test]
+    async fn noise_handshake_and_small_roundtrip_succeed() {
+        let psk = test_psk();
+        let (mut i, mut r) = handshake_pair(&psk, &psk).await.expect("handshake must succeed");
+        let mut buf = [0u8; 32];
+        i.write_all(b"hello encrypted world").await.expect("write");
+        r.read_exact(&mut buf[..21]).await.expect("read");
+        assert_eq!(&buf[..21], b"hello encrypted world");
+    }
+
+    #[tokio::test]
+    async fn wrong_psk_fails_closed_on_both_sides() {
+        let psk = test_psk();
+        let mut other = test_psk();
+        other[0] ^= 0xFF;
+        // Both handshakes run to completion independently: EACH side must end
+        // in Err, i.e. NO endpoint ever produces a transport state.
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (pa, pb) = (psk, other);
+        let initiator = tokio::spawn(async move { handshake_xxpsk0(a, &pa, true).await });
+        let responder = tokio::spawn(async move { handshake_xxpsk0(b, &pb, false).await });
+        let (i_res, r_res) = tokio::time::timeout(
+            Duration::from_secs(10),
+            async { tokio::join!(initiator, responder) },
+        )
+        .await
+        .expect("wrong-psk handshake must resolve promptly, not hang");
+        let i_err = i_res.expect("initiator task must not panic").expect_err(
+            "wrong-psk initiator must fail closed, never produce a transport state",
+        );
+        let r_err = r_res.expect("responder task must not panic").expect_err(
+            "wrong-psk responder must fail closed, never produce a transport state",
+        );
+        let diag = format!("{i_err:?} {r_err:?}");
+        assert!(
+            diag.contains("noise"),
+            "wrong-psk failures must carry the noise diagnostic: {diag}"
+        );
+    }
+
+    #[tokio::test]
+    async fn truncated_handshake_errors_without_panic() {
+        let psk = test_psk();
+        let (mut a, mut b) = tokio::io::duplex(1 << 16);
+        // Send a VALID u16 length header claiming 32 bytes, then only 16.
+        a.write_all(&32u16.to_be_bytes()).await.expect("frame head");
+        a.write_all(&[0x5Cu8; 16]).await.expect("partial frame body");
+        drop(a); // EOF mid-frame
+        let out = handshake_xxpsk0(b, &psk, false).await;
+        assert!(
+            out.is_err(),
+            "a truncated handshake frame must fail closed, not succeed or hang: {out:?}"
+        );
+        // The same discipline on the transport frame layer (the primitive
+        // NoiseTransport consumes): a valid 16-byte ciphertext claim truncated
+        // to 8 bytes errors the read, never panics — read_exact surfaces
+        // UnexpectedEof exactly at the missing byte.
+        let (mut x, mut y) = tokio::io::duplex(1 << 16);
+        x.write_all(&16u16.to_be_bytes()).await.expect("frame head");
+        x.write_all(&[0x41u8; 8]).await.expect("partial frame body");
+        drop(x);
+        assert!(
+            read_frame(&mut y).await.is_err(),
+            "a truncated framed message must fail closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn boundary_split_larger_than_65535_roundtrips() {
+        let psk = test_psk();
+        let (i, r) = handshake_pair(&psk, &psk).await.expect("handshake");
+        let payload = vec![0xA7u8; 150_000]; // spans > 2 full message chunks
+        let (tx, rx) = tokio::join!(
+            async {
+                let mut i = i;
+                i.write_all(&payload).await.expect("large write");
+                i.shutdown().await.expect("shutdown");
+            },
+            async {
+                let mut r = r;
+                let mut out = vec![0u8; payload.len()];
+                r.read_exact(&mut out).await.expect("large read");
+                assert_eq!(out, payload);
+            }
+        );
+        tx;
+        rx;
+    }
+
+    #[tokio::test]
+    async fn interleaved_concurrent_writes_preserve_bytes() {
+        let psk = test_psk();
+        let (mut i, mut r) = handshake_pair(&psk, &psk).await.expect("handshake");
+        let a_writes = async {
+            for k in 0..50u8 {
+                let chunk = vec![k; 1000];
+                i.write_all(&chunk).await.expect("write A");
+                tokio::task::yield_now().await;
+            }
+            i.flush().await.expect("flush");
+        };
+        let b_reads = async {
+            let mut out = vec![0u8; 1000 * 50];
+            r.read_exact(&mut out).await.expect("read all");
+            for k in 0..50u8 {
+                assert!(out[k as usize * 1000..(k as usize + 1) * 1000]
+                    .iter()
+                    .all(|&b| b == k));
+            }
+        };
+        tokio::join!(a_writes, b_reads);
     }
 }

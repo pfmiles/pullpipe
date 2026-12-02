@@ -12,9 +12,11 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::net::TcpStream;
+use zeroize::Zeroizing;
 
 use crate::cli::{RemoteArgs, TargetAddr};
 use crate::config::ConfigError;
+use crate::crypto::{default_direct_key_path, handshake_xxpsk0, read_direct_psk};
 use crate::hello::read_data_hello;
 use crate::pump::{CloseReason, configure_tcp, pump};
 use crate::session::{self, SessionConfig, SessionStream};
@@ -61,9 +63,10 @@ pub async fn redial_loop<R: TargetResolver>(
     connect: TargetAddr,
     dial_timeout: Option<Duration>,
     resolver: &R,
+    psk: Zeroizing<[u8; 32]>,
 ) {
     loop {
-        if let Err(e) = establish_and_serve(&connect, dial_timeout, resolver).await {
+        if let Err(e) = establish_and_serve(&connect, dial_timeout, resolver, &psk).await {
             tracing::info!("dial {connect} failed: {e} (redial in {REDIAL_INTERVAL:?})");
         }
         // Fixed rhythm (D-05 / Example 5 verbatim): the interval sleeps after
@@ -82,6 +85,7 @@ async fn establish_and_serve<R: TargetResolver>(
     local: &TargetAddr,
     dial_timeout: Option<Duration>,
     resolver: &R,
+    psk: &Zeroizing<[u8; 32]>,
 ) -> anyhow::Result<()> {
     let sock = match tokio::time::timeout(
         READY_OP_TIMEOUT,
@@ -97,7 +101,18 @@ async fn establish_and_serve<R: TargetResolver>(
     // D-04-04 seam ownership: configure and capture the peer BEFORE the
     // transport wrap — the session seam consumes only a generic byte stream.
     let peer = sock.peer_addr().ok();
-    let session = session::establish(sock, peer, session::yamux_config(), SessionConfig::production())
+    // D-04-04 role rule: the LOCAL role speaks the first Noise message in
+    // BOTH modes — so the remote side always answers as the RESPONDER. The
+    // handshake joins the WR-02 ready-leg bound (the same 15 s ceiling as the
+    // connect): a stalling peer can never freeze the fixed redial rhythm.
+    let wrapped = match tokio::time::timeout(READY_OP_TIMEOUT, handshake_xxpsk0(sock, psk, false))
+        .await
+    {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(e)) => anyhow::bail!("noise handshake with {local} failed: {e}"),
+        Err(_) => anyhow::bail!("noise handshake with {local} timed out"),
+    };
+    let session = session::establish(wrapped, peer, session::yamux_config(), SessionConfig::production())
         .await
         .map_err(|e| anyhow::anyhow!("session establishment with {local} failed: {e}"))?;
     while let Some(stream) = session.next_inbound_stream().await {
@@ -210,8 +225,21 @@ async fn run_flow(stream: SessionStream, target_sock: TcpStream, target_str: Str
 /// consumes.
 pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
     let dial_timeout = timeout_from_flag(args.dial_timeout);
+    // CRYP-04: encrypted by default — the direct-mode PSK comes from the
+    // 32-byte keyfile (04-03 completes auto-generation + the --key-file
+    // override; the raw-file contract is already the production shape).
+    let psk = {
+        let key_path = default_direct_key_path()
+            .map_err(|e| ConfigError::Runtime(format!("cannot resolve keyfile path: {e}")))?;
+        read_direct_psk(&key_path).map_err(|e| {
+            ConfigError::Runtime(format!(
+                "cannot read direct-mode keyfile {}: {e}",
+                key_path.display()
+            ))
+        })?
+    };
     tokio::select! {
-        _ = redial_loop(args.connect, dial_timeout, &GetAddrInfo) => {}
+        _ = redial_loop(args.connect, dial_timeout, &GetAddrInfo, psk) => {}
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("received signal, shutting down");
         }

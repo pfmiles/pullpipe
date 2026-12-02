@@ -15,9 +15,11 @@ use std::time::Duration;
 
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
+use zeroize::Zeroizing;
 
 use crate::cli::TargetAddr;
 use crate::config::{Config, ConfigError};
+use crate::crypto::{default_direct_key_path, handshake_xxpsk0, read_direct_psk};
 use crate::hello::write_data_hello;
 use crate::pump::{CloseReason, configure_tcp, pump, reset};
 use crate::session::{self, SessionConfig, SessionHandle};
@@ -109,6 +111,7 @@ pub async fn feeder(
 pub async fn session_acceptor(
     mut ready_rx: mpsc::Receiver<TcpStream>,
     session_tx: mpsc::Sender<Arc<SessionHandle>>,
+    psk: Zeroizing<[u8; 32]>,
 ) {
     while let Some(sock) = ready_rx.recv().await {
         // D-04-04 seam ownership: the acceptor owns the raw socket — configure
@@ -125,8 +128,28 @@ pub async fn session_acceptor(
             .map(|p| p.to_string())
             .unwrap_or_else(|_| "unknown peer".into());
         let peer_addr = sock.peer_addr().ok();
+        // D-04-04 role rule: the LOCAL role speaks the first Noise message in
+        // BOTH modes — initiator over this direct accept, and over the relay
+        // splice in relay mode. CRYP-04: encrypted by default — the wrapped
+        // stream below is the ONLY path into the session seam; a failed
+        // handshake fails this dial closed (no plaintext fallback exists).
+        // The handshake await is bounded (D-02 discipline): a silent dial must
+        // consume at most one READY_WAIT of the acceptor loop, never stall it.
+        let wrapped = match tokio::time::timeout(READY_WAIT, handshake_xxpsk0(sock, &psk, true))
+            .await
+        {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(e)) => {
+                tracing::info!("noise handshake with {peer} failed: {e}");
+                continue;
+            }
+            Err(_) => {
+                tracing::info!("noise handshake with {peer} timed out");
+                continue;
+            }
+        };
         let session = match session::accept_ready(
-            sock,
+            wrapped,
             peer_addr,
             session::yamux_config(),
             SessionConfig::production(),
@@ -268,11 +291,24 @@ pub async fn run(config: Config) -> Result<(), ConfigError> {
         .await
         .map_err(|e| ConfigError::Runtime(format!("failed to bind {}: {e}", mapping.listen)))?;
     tracing::info!("listening on {} -> {}", mapping.listen, mapping.target);
+    // CRYP-04: encrypted by default — the direct-mode PSK comes from the
+    // 32-byte keyfile (04-03 completes auto-generation + the --key-file
+    // override; the raw-file contract is already the production shape).
+    let psk = {
+        let key_path = default_direct_key_path()
+            .map_err(|e| ConfigError::Runtime(format!("cannot resolve keyfile path: {e}")))?;
+        read_direct_psk(&key_path).map_err(|e| {
+            ConfigError::Runtime(format!(
+                "cannot read direct-mode keyfile {}: {e}",
+                key_path.display()
+            ))
+        })?
+    };
     let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
     let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
     let (session_tx, session_rx) = mpsc::channel::<Arc<SessionHandle>>(1);
     let feed = tokio::spawn(feeder(listener, ready_tx, client_tx, classify));
-    let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx));
+    let acceptor = tokio::spawn(session_acceptor(ready_rx, session_tx, psk));
     tokio::select! {
         _ = serve(client_rx, session_rx, mapping.target.clone()) => {}
         _ = tokio::signal::ctrl_c() => {
