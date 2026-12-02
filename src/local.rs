@@ -164,7 +164,22 @@ pub async fn serve(
             reset(&sock);
             continue;
         }
-        match tokio::time::timeout(READY_WAIT, session_rx.recv()).await {
+        // WR-01: a session that died while its handle was still parked in the
+        // capacity-1 registry must not reset a client that a fresh re-dialed
+        // session could have served. Skip dead handles within the same
+        // READY_WAIT budget (deadline-shared re-recv), then fall through to
+        // the existing miss path — with no fresh handle following, the budget
+        // expires and the reset lands exactly as bounded (D-02).
+        let deadline = tokio::time::Instant::now() + READY_WAIT;
+        let session = loop {
+            match tokio::time::timeout_at(deadline, session_rx.recv()).await {
+                // Dead handle: skip within the budget — the next publish (the
+                // re-dialed live session) may still arrive before the deadline.
+                Ok(Some(s)) if !s.is_alive() => continue,
+                other => break other,
+            }
+        };
+        match session {
             Ok(Some(session)) => {
                 if !session.is_fresh(tokio::time::Instant::now()) {
                     reset(&sock);
