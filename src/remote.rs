@@ -18,7 +18,7 @@ use crate::cli::{RemoteArgs, TargetAddr};
 use crate::config::ConfigError;
 use crate::crypto::{AnyTransport, EnvelopeKey, NoopTransport, handshake_xxpsk0};
 use crate::hello::{HelloRole, read_data_hello};
-use crate::keys;
+use crate::keys::{self, Statics};
 use crate::pairing::{psk_from_code, relay_hash_of, write_pairing_hello};
 use crate::pump::{CloseReason, configure_tcp, pump};
 use crate::session::{self, SessionConfig, SessionStream};
@@ -69,8 +69,15 @@ pub async fn redial_loop<R: TargetResolver>(
     pair_code: Option<String>,
 ) {
     loop {
-        if let Err(e) =
-            establish_and_serve(&connect, dial_timeout, resolver, &key, pair_code.as_deref()).await
+        if let Err(e) = establish_and_serve(
+            &connect,
+            dial_timeout,
+            resolver,
+            &key,
+            pair_code.as_deref(),
+            None,
+        )
+        .await
         {
             tracing::info!("dial {connect} failed: {e} (redial in {REDIAL_INTERVAL:?})");
         }
@@ -92,6 +99,7 @@ async fn establish_and_serve<R: TargetResolver>(
     resolver: &R,
     key: &EnvelopeKey,
     pair_code: Option<&str>,
+    statics_dir: Option<&std::path::Path>,
 ) -> anyhow::Result<()> {
     let sock = match tokio::time::timeout(
         READY_OP_TIMEOUT,
@@ -111,28 +119,59 @@ async fn establish_and_serve<R: TargetResolver>(
     // BOTH modes — so the remote side always answers as the RESPONDER. The
     // handshake joins the WR-02 ready-leg bound (the same 15 s ceiling as the
     // connect): a stalling peer can never freeze the fixed redial rhythm.
-    // Relay-mode branch (D-04-01): `connect` names the relay, the pairing
-    // hello registers this side as the REMOTE role with the SAME code-derived
-    // hash the local side computed, flushed BEFORE the first Noise byte
-    // (Pitfall 5), then the XXpsk0 RESPONDER handshake on the argon2id PSK —
-    // the code string never leaves pairing.rs (CRYP-02 single entry point).
-    if let Some(code) = pair_code {
+    // Relay-mode branch (D-04-01/RELY-03): `connect` names the relay. The
+    // match key and handshake mirror the LOCAL maintainer's selection —
+    // statics load: reconnect_slot_key + KK responder; otherwise the one-time
+    // code hash + XXpsk0 responder (and the fresh statics save for the next
+    // KK). The hello is FLUSHED before the first Noise byte (Pitfall 5).
+    if pair_code.is_some() || statics_dir.is_some() {
         let mut sock = sock;
-        write_pairing_hello(&mut sock, HelloRole::Remote, &relay_hash_of(code))
+        let (hash, envelope) = pending_identity_remote(local, pair_code, statics_dir)?;
+        write_pairing_hello(&mut sock, HelloRole::Remote, &hash)
             .await
             .map_err(|e| anyhow::anyhow!("pairing hello write failed: {e}"))?;
         sock.flush()
             .await
             .map_err(|e| anyhow::anyhow!("pairing hello flush failed: {e}"))?;
-        let psk = psk_from_code(code);
-        let fc = tokio::time::timeout(
-            READY_OP_TIMEOUT,
-            crate::crypto::handshake_xxpsk0(sock, &psk, false),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("noise handshake with {local} timed out"))?
-        .map_err(|e| anyhow::anyhow!("noise handshake with {local} failed: {e}"))?;
-        let wrapped = AnyTransport::Encrypted(Box::new(fc.transport));
+        let (wrapped, material) = match envelope {
+            RemoteEnvelope::Kk(statics) => {
+                let transport = tokio::time::timeout(
+                    READY_OP_TIMEOUT,
+                    crate::crypto::handshake_kk(
+                        sock,
+                        &statics.own_secret,
+                        &statics.own_public,
+                        &statics.peer_static,
+                        false,
+                    ),
+                )
+                .await
+                .map_err(|_| anyhow::anyhow!("kk handshake with {local} timed out"))?
+                .map_err(|e| anyhow::anyhow!("kk handshake with {local} failed: {e}"))?;
+                (AnyTransport::Encrypted(Box::new(transport)), None)
+            }
+            RemoteEnvelope::First(psk) => {
+                let fc = tokio::time::timeout(
+                    READY_OP_TIMEOUT,
+                    crate::crypto::handshake_xxpsk0(sock, &psk, false),
+                )
+                .await
+                .map_err(|_| anyhow::anyhow!("noise handshake with {local} timed out"))?
+                .map_err(|e| anyhow::anyhow!("noise handshake with {local} failed: {e}"))?;
+                let material = Some(Statics {
+                    own_secret: *fc.own_secret,
+                    own_public: fc.own_public,
+                    peer_static: fc.peer_static,
+                });
+                (AnyTransport::Encrypted(Box::new(fc.transport)), material)
+            }
+        };
+        if let (Some(dir), Some(material)) = (statics_dir, material) {
+            tracing::info!("relay re-pair completed — statics persist for future KK reconnects");
+            if let Err(e) = keys::save_statics(dir, &local.to_string(), 2, &material) {
+                anyhow::bail!("statics persistence failed: {e}");
+            }
+        }
         return serve_session(wrapped, peer, local, dial_timeout, resolver).await;
     }
     let wrapped = match key {
@@ -146,6 +185,35 @@ async fn establish_and_serve<R: TargetResolver>(
         EnvelopeKey::Plaintext => AnyTransport::Plain(NoopTransport::new(sock)),
     };
     serve_session(wrapped, peer, local, dial_timeout, resolver).await
+}
+
+enum RemoteEnvelope {
+    Kk(Statics),
+    First(zeroize::Zeroizing<[u8; 32]>),
+}
+
+fn pending_identity_remote(
+    relay: &TargetAddr,
+    code: Option<&str>,
+    statics_dir: Option<&std::path::Path>,
+) -> anyhow::Result<([u8; 16], RemoteEnvelope)> {
+    if let Some(dir) = statics_dir {
+        if let Ok(statics) = keys::load_statics(dir, &relay.to_string(), 2) {
+            let hash = keys::reconnect_slot_key(
+                &relay.to_string(),
+                &statics.own_public,
+                &statics.peer_static,
+            );
+            return Ok((hash, RemoteEnvelope::Kk(statics)));
+        }
+    }
+    let code = code.ok_or_else(|| {
+        anyhow::anyhow!("no persisted statics and no pairing code — reconnect is impossible")
+    })?;
+    Ok((
+        relay_hash_of(code),
+        RemoteEnvelope::First(psk_from_code(code)),
+    ))
 }
 
 /// Shared session-serving tail: build the session over the wrapped stream,
@@ -280,13 +348,15 @@ pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
     let dial_timeout = timeout_from_flag(args.dial_timeout);
     // Relay mode (pair_code) needs NO direct-mode keyfile — the PSK derives
     // from the code; the keyfile branch below (CRYP-04 encrypted-by-default,
-    // auto-generated 0600, --no-encrypt warned bypass) is direct-mode only.
-    let key = if args.pair_code.is_some() {
-        EnvelopeKey::Plaintext // unused inside the relay branch
-    } else if args.no_encrypt {
-        tracing::warn!("--no-encrypt: traffic is UNENCRYPTED (debugging only — CRYP-04 disabled)");
-        EnvelopeKey::Plaintext
-    } else {
+    // auto-generated 0600, --no-encrypt warned bypass) is direct-mode only,
+    // resolved lazily by direct_key.
+    fn direct_key(args: &RemoteArgs) -> Result<EnvelopeKey, ConfigError> {
+        if args.no_encrypt {
+            tracing::warn!(
+                "--no-encrypt: traffic is UNENCRYPTED (debugging only — CRYP-04 disabled)"
+            );
+            return Ok(EnvelopeKey::Plaintext);
+        }
         let key_path = args.key_file.clone().unwrap_or_else(keys::default_keyfile);
         let psk = keys::ensure_keyfile(&key_path).map_err(|e| {
             ConfigError::Runtime(format!(
@@ -294,15 +364,69 @@ pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
                 key_path.display()
             ))
         })?;
-        EnvelopeKey::Psk(psk)
+        Ok(EnvelopeKey::Psk(psk))
+    }
+    let code = args.pair_code.clone();
+    let direct = code.is_none();
+    let key = if direct {
+        direct_key(&args)?
+    } else {
+        EnvelopeKey::Plaintext // unused on the relay arm
     };
     tokio::select! {
-        _ = redial_loop(args.connect, dial_timeout, &GetAddrInfo, key, args.pair_code) => {}
+        _ = async {
+            if !direct {
+                relay_redial_loop(
+                    args.connect,
+                    dial_timeout,
+                    &GetAddrInfo,
+                    code,
+                    keys::keys_dir(),
+                    REDIAL_INTERVAL,
+                )
+                .await;
+            } else {
+                redial_loop(args.connect, dial_timeout, &GetAddrInfo, key, None).await;
+            }
+        } => {}
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("received signal, shutting down");
         }
     }
     Ok(())
+}
+
+/// RELY-03 relay-mode redial loop (D-04-11): the SAME fixed-rhythm loop shape
+/// as direct mode, re-targeted at the relay — per-retry mode selection (KK on
+/// persisted statics / XXpsk0 first contact), persisting first-run statics to
+/// `statics_dir` so the next retry reconnects with NO pairing code. `redial`
+/// is injectable for fixtures; production passes REDIAL_INTERVAL verbatim.
+pub async fn relay_redial_loop<R: TargetResolver>(
+    connect: TargetAddr,
+    dial_timeout: Option<Duration>,
+    resolver: &R,
+    pair_code: Option<String>,
+    statics_dir: std::path::PathBuf,
+    redial: Duration,
+) {
+    loop {
+        if let Err(e) = establish_and_serve(
+            &connect,
+            dial_timeout,
+            resolver,
+            &EnvelopeKey::Plaintext,
+            pair_code.as_deref(),
+            Some(&statics_dir),
+        )
+        .await
+        {
+            tracing::info!("dial {connect} failed: {e} (redial in {redial:?})");
+        }
+        // Fixed rhythm (D-05 verbatim): the interval sleeps after EVERY
+        // attempt — a healthy session serves until it dies, and a failed one
+        // keeps the same pace without backoff/jitter.
+        tokio::time::sleep(redial).await;
+    }
 }
 
 /// Pure D-03 flag→plumbing binding, extracted so both legs are behavior-tested

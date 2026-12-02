@@ -447,8 +447,26 @@ mod relay_m2 {
     /// INITIATOR, hello flushed first) + remote dial (RESPONDER) + yamux
     /// control hello + one data flow round-trips byte-identically to the echo
     /// target — production entries in-process (abort-based cleanup).
-    #[tokio::test]
-    async fn e2e_encrypted_roundtrip() {
+    /// Deep-chain harness: the relay-mode attach/redial futures nest far
+    /// enough that the default 2 MiB test thread can overflow under parallel
+    /// suite load — run the E2E body on an 8 MiB thread (assertions unchanged).
+    #[test]
+    fn e2e_encrypted_roundtrip() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime");
+                rt.block_on(e2e_encrypted_roundtrip_inner());
+            })
+            .expect("thread spawn")
+            .join()
+            .expect("test thread");
+    }
+
+    async fn e2e_encrypted_roundtrip_inner() {
         let (relay_handle, relay_port) = spawn_serve_relay(abuse_cfg(60_000, 10, 1000, 30));
         let (echo_addr, _echo_handle) = bind_echo_m2().await;
 
@@ -475,8 +493,8 @@ mod relay_m2 {
         let relay_target = pullpipe::cli::TargetAddr::parse_str(&format!("127.0.0.1:{relay_port}"))
             .expect("parses");
         let attach = tokio::spawn(async move {
-            match attach_relay_once(relay_target, CODE).await {
-                Ok(session) => {
+            match attach_relay_once(&relay_target, Some(CODE), None).await {
+                Ok((session, _statics)) => {
                     let session = std::sync::Arc::new(session);
                     loop {
                         tokio::select! {
@@ -559,8 +577,23 @@ mod relay_m2 {
     /// CRYP-02 wrong-code leg: a mismatched code fails BOTH ends — the local
     /// attach errors (no session handle) and no tunnel ever serves a client;
     /// the remote side keeps failing each redial (aborted at cleanup).
-    #[tokio::test]
-    async fn wrong_code_no_tunnel() {
+    #[test]
+    fn wrong_code_no_tunnel() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime");
+                rt.block_on(wrong_code_no_tunnel_inner());
+            })
+            .expect("thread spawn")
+            .join()
+            .expect("test thread");
+    }
+
+    async fn wrong_code_no_tunnel_inner() {
         // Short TTL: the unmatched pair never matches, so each pending slot
         // must expire into the uniform rejection — the wrong-code failure is
         // observable within the fixture window, exactly like production.
@@ -582,9 +615,10 @@ mod relay_m2 {
         let attach = tokio::time::timeout(
             Duration::from_secs(15),
             attach_relay_once(
-                pullpipe::cli::TargetAddr::parse_str(&format!("127.0.0.1:{relay_port}"))
+                &pullpipe::cli::TargetAddr::parse_str(&format!("127.0.0.1:{relay_port}"))
                     .expect("parses"),
-                CODE_A,
+                Some(CODE_A),
+                None,
             ),
         )
         .await
@@ -623,8 +657,10 @@ mod relay_m2 {
         let _ = tokio::time::timeout(
             Duration::from_secs(15),
             attach_relay_once(
-                pullpipe::cli::TargetAddr::parse_str(&format!("127.0.0.1:{port}")).expect("parses"),
-                CODE,
+                &pullpipe::cli::TargetAddr::parse_str(&format!("127.0.0.1:{port}"))
+                    .expect("parses"),
+                Some(CODE),
+                None,
             ),
         )
         .await

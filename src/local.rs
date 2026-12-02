@@ -22,7 +22,7 @@ use crate::config::{Config, ConfigError};
 use crate::crypto::{AnyTransport, EnvelopeKey, NoopTransport, handshake_xxpsk0};
 use crate::hello::HelloRole;
 use crate::hello::write_data_hello;
-use crate::keys;
+use crate::keys::{self, Statics};
 use crate::pairing::{psk_from_code, relay_hash_of, write_pairing_hello};
 use crate::pump::{CloseReason, configure_tcp, pump, reset};
 use crate::session::{self, SessionConfig, SessionHandle};
@@ -112,18 +112,26 @@ pub async fn feeder(
 /// (bounded mpsc + pause, Shared Pattern 7); the death wake is the drive
 /// task's watch, not a busy poll.
 ///
-/// WR-02-shaped bound for the one-shot relay attach: connect + hello + the
-/// XXpsk0 initiator all finish inside this window or the attach fails cleanly.
+/// WR-02-shaped bound for one relay attach attempt: connect + hello + the
+/// handshake all finish inside this window or the attempt fails cleanly.
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// One-shot relay attach (D-04-01 both-dial topology): the local role DIALS
-/// the relay, registers with the pairing hello (LOCAL role byte + the
-/// code-derived hash), FLUSHES before the first Noise byte (Pitfall 5 — the
-/// relay reads exactly 22 bytes, so nothing may race past them), runs the
-/// XXpsk0 INITIATOR on the argon2id-derived PSK (role rule: local initiates
-/// in BOTH modes), and returns the established session. 04-05 replaces the
-/// one-shot call with the maintainer loop; the shape stays identical.
-pub async fn attach_relay_once(relay: TargetAddr, code: &str) -> anyhow::Result<SessionHandle> {
+/// One relay attach attempt (RELY-03): dial -> pairing hello -> handshake ->
+/// session. Mode-selected on (code presence, statics presence):
+/// - statics LOAD: hello carries `reconnect_slot_key` (public material only)
+///   + KK, and no material is returned;
+/// - otherwise (first contact): hello carries the code hash + XXpsk0, and the
+///   fresh statics are RETURNED for the caller to persist.
+///
+/// With `statics_dir: None` nothing is ever read from or written to disk
+/// (fixture path). A completed first contact AFTER persistence loss prints
+/// the re-pair alert.
+pub async fn attach_relay_once(
+    relay: &TargetAddr,
+    code: Option<&str>,
+    statics_dir: Option<&std::path::Path>,
+) -> anyhow::Result<(SessionHandle, Option<PairingMaterial>)> {
+    let (hash, envelope) = pending_identity(relay, code, statics_dir)?;
     let sock = tokio::time::timeout(
         ATTACH_TIMEOUT,
         TcpStream::connect((relay.host.as_str(), relay.port)),
@@ -136,30 +144,154 @@ pub async fn attach_relay_once(relay: TargetAddr, code: &str) -> anyhow::Result<
         .peer_addr()
         .map(|p| p.to_string())
         .unwrap_or_else(|_| "unknown peer".into());
-    let peer_addr: Option<SocketAddr> = sock.peer_addr().ok();
+    let peer_addr = sock.peer_addr().ok();
     let mut sock = sock;
-    write_pairing_hello(&mut sock, HelloRole::Local, &relay_hash_of(code))
+    write_pairing_hello(&mut sock, HelloRole::Local, &hash)
         .await
         .map_err(|e| anyhow::anyhow!("pairing hello write failed: {e}"))?;
     sock.flush()
         .await
         .map_err(|e| anyhow::anyhow!("pairing hello flush failed: {e}"))?;
-    let psk = psk_from_code(code);
-    let fc = tokio::time::timeout(
-        ATTACH_TIMEOUT,
-        crate::crypto::handshake_xxpsk0(sock, &psk, true),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("noise handshake with {peer} timed out"))?
-    .map_err(|e| anyhow::anyhow!("noise handshake with {peer} failed: {e}"))?;
-    session::accept_ready(
-        fc.transport,
+    let transport = match envelope {
+        Envelope::Kk(statics) => tokio::time::timeout(
+            ATTACH_TIMEOUT,
+            crate::crypto::handshake_kk(
+                sock,
+                &statics.own_secret,
+                &statics.own_public,
+                &statics.peer_static,
+                true,
+            ),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("kk handshake with {peer} timed out"))?
+        .map_err(|e| anyhow::anyhow!("kk handshake with {peer} failed: {e}"))?,
+        Envelope::First(psk, used_code) => {
+            let fc = tokio::time::timeout(
+                ATTACH_TIMEOUT,
+                crate::crypto::handshake_xxpsk0(sock, &psk, true),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("noise handshake with {peer} timed out"))?
+            .map_err(|e| anyhow::anyhow!("noise handshake with {peer} failed: {e}"))?;
+            tracing::info!(
+                "relay re-pair completed (first contact after persistence loss; code {used_code}) — statics persist for future KK reconnects"
+            );
+            let material = PairingMaterial {
+                statics: Statics {
+                    own_secret: *fc.own_secret,
+                    own_public: fc.own_public,
+                    peer_static: fc.peer_static,
+                },
+            };
+            return session::accept_ready(
+                fc.transport,
+                peer_addr,
+                session::yamux_config(),
+                SessionConfig::production(),
+            )
+            .await
+            .map(|handle| (handle, Some(material)))
+            .map_err(|e| anyhow::anyhow!("session establishment with {relay} failed: {e}"));
+        }
+    };
+    let handle = session::accept_ready(
+        transport,
         peer_addr,
         session::yamux_config(),
         SessionConfig::production(),
     )
     .await
-    .map_err(|e| anyhow::anyhow!("session establishment with {relay} failed: {e}"))
+    .map_err(|e| anyhow::anyhow!("session establishment with {relay} failed: {e}"))?;
+    Ok((handle, None))
+}
+
+/// The material a completed FIRST contact hands back: the fresh statics (only
+/// the XXpsk0 arm ever returns Some).
+pub struct PairingMaterial {
+    pub statics: Statics,
+}
+
+enum Envelope {
+    Kk(Statics),
+    First(zeroize::Zeroizing<[u8; 32]>, String),
+}
+
+/// SELECT the match key + handshake mode for one attempt. Deterministic on
+/// (code presence, statics presence) — identical on both ends at the same
+/// time, which is exactly the relay pairing contract.
+fn pending_identity(
+    relay: &TargetAddr,
+    code: Option<&str>,
+    statics_dir: Option<&std::path::Path>,
+) -> anyhow::Result<([u8; 16], Envelope)> {
+    if code.is_none() && statics_dir.is_none() {
+        anyhow::bail!("relay mode needs --pair-code (first run) or persisted statics (reconnect)");
+    }
+    if let Some(dir) = statics_dir {
+        if let Ok(statics) = keys::load_statics(dir, &relay.to_string(), 1) {
+            let hash = keys::reconnect_slot_key(
+                &relay.to_string(),
+                &statics.own_public,
+                &statics.peer_static,
+            );
+            return Ok((hash, Envelope::Kk(statics)));
+        }
+    }
+    let code = code.ok_or_else(|| {
+        anyhow::anyhow!("no persisted statics and no pairing code — reconnect is impossible")
+    })?;
+    Ok((
+        relay_hash_of(code),
+        Envelope::First(psk_from_code(code), code.to_string()),
+    ))
+}
+
+/// RELY-03/T6 maintainer loop (D-04-11 locked shape): keeps EXACTLY one live
+/// relay connection published to the capacity-1 ready pool. Dial -> hello ->
+/// handshake -> publish (pooled send + wait_death, the session_acceptor
+/// pattern) -> re-dial on the fixed rhythm after EVERY failure, session death
+/// included (no backoff, no jitter; `redial` is injectable for fixtures, the
+/// production caller passes REDIAL_INTERVAL verbatim). The local
+/// listener/feeder are untouched — bound for the process lifetime (T6).
+pub async fn relay_maintainer(
+    relay: TargetAddr,
+    code: Option<String>,
+    statics_dir: std::path::PathBuf,
+    session_tx: mpsc::Sender<Arc<SessionHandle>>,
+    redial: Duration,
+) {
+    loop {
+        match attach_relay_once(&relay, code.as_deref(), Some(&statics_dir)).await {
+            Ok((session, material)) => {
+                if let Some(material) = material {
+                    if let Err(e) =
+                        keys::save_statics(&statics_dir, &relay.to_string(), 1, &material.statics)
+                    {
+                        tracing::info!("statics persistence failed (reconnect will re-pair): {e}");
+                    }
+                }
+                let session = Arc::new(session);
+                loop {
+                    tokio::select! {
+                        biased;
+                        sent = session_tx.send(session.clone()) => {
+                            if sent.is_err() {
+                                return;
+                            }
+                            if !session.is_alive() {
+                                break;
+                            }
+                        }
+                        _ = session.wait_death() => break,
+                    }
+                }
+                tracing::info!("relay session lost; re-dialing in {redial:?}");
+            }
+            Err(e) => tracing::info!("relay attach failed: {e:#} (re-dial in {redial:?})"),
+        }
+        tokio::time::sleep(redial).await;
+    }
 }
 
 pub async fn session_acceptor(
@@ -381,31 +513,16 @@ pub async fn run(config: Config) -> Result<(), ConfigError> {
         _ => None,
     };
     let acceptor = match code_relay {
-        // Relay mode (D-04-01): the pool is fed by the one-shot relay attach
-        // instead of the inbound accept feeder (the maintainer loop lands in
-        // 04-05; this proves the first-contact shape end to end).
-        Some((code, relay)) => tokio::spawn(async move {
-            match attach_relay_once(relay, &code).await {
-                Ok(session) => {
-                    let session = Arc::new(session);
-                    loop {
-                        tokio::select! {
-                            biased;
-                            sent = session_tx.send(session.clone()) => {
-                                if sent.is_err() {
-                                    return;
-                                }
-                                if !session.is_alive() {
-                                    break;
-                                }
-                            }
-                            _ = session.wait_death() => break,
-                        }
-                    }
-                }
-                Err(e) => tracing::info!("relay attach failed: {e:#}"),
-            }
-        }),
+        // Relay mode: the maintainer keeps ONE live relay session published
+        // into the SAME capacity-1 ready pool direct mode feeds (D-04-11 —
+        // one pool, mode-selected feeder).
+        Some((code, relay)) => tokio::spawn(relay_maintainer(
+            relay,
+            Some(code),
+            keys::keys_dir(),
+            session_tx,
+            crate::remote::REDIAL_INTERVAL,
+        )),
         None => {
             let key = direct_key(&config)?;
             tokio::spawn(session_acceptor(ready_rx, session_tx, key))

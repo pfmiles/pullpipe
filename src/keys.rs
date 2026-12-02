@@ -260,6 +260,26 @@ pub fn load_statics(dir: &Path, relay: &str, slot: u8) -> io::Result<Statics> {
     })
 }
 
+/// RELY-03 reconnect slot key (RESOLVED — 04-02 Plan Phase Notes): the
+/// deterministic relay-mode match key for reconnects. blake2b-256 over
+/// (relay address string ‖ min(own_public, peer_public) ‖ max(own_public,
+/// peer_public)) truncated to 16 bytes — the publics are SORTED so both ends
+/// hash IDENTICAL bytes regardless of role. Uses only PUBLIC material: the
+/// relay learns nothing it could not already see.
+pub fn reconnect_slot_key(relay: &str, own_public: &[u8; 32], peer_public: &[u8; 32]) -> [u8; 16] {
+    use blake2::Digest;
+    let (low, high) = if own_public <= peer_public {
+        (own_public, peer_public)
+    } else {
+        (peer_public, own_public)
+    };
+    let digest =
+        blake2::Blake2b512::digest([relay.as_bytes(), low.as_slice(), high.as_slice()].concat());
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
