@@ -153,6 +153,62 @@ mod cli_surface {
     }
 
     #[test]
+    fn target_numeric_shorthand_rejected() {
+        // IN-05 unit legs (the residual half of CR-01's typo surface): POSIX
+        // getaddrinfo resolves legacy IPv4 numeric shorthand with inet_aton
+        // semantics — "0" → 0.0.0.0, "127.1" / "2130706433" → 127.0.0.1,
+        // "0x7f000001" → 127.0.0.1 — so a bare-number target would silently
+        // make the REMOTE dial its own loopback. The parser rejects every
+        // shorthand form; full IP literals (SocketAddr branch) and
+        // alphanumeric hostnames (remote DNS) still parse.
+        for bad in [
+            "8888:5432",
+            "0:5432",
+            "2130706433:5432",
+            "127.1:5432",
+            "0x7f000001:5432",
+        ] {
+            match pullpipe::cli::TargetAddr::parse_str(bad) {
+                Ok(_) => panic!("IN-05: numeric shorthand {bad:?} must be rejected"),
+                Err(e) => assert!(
+                    e.contains("numeric shorthand"),
+                    "IN-05: rejection for {bad:?} must name the numeric shorthand, got {e:?}"
+                ),
+            }
+        }
+
+        // Full IP literals stay legal — they already parse in the SocketAddr branch.
+        for ok in ["192.168.1.20:5432", "127.0.0.1:80", "[::1]:5432"] {
+            pullpipe::cli::TargetAddr::parse_str(ok)
+                .unwrap_or_else(|e| panic!("IN-05: IP literal {ok:?} must parse, got {e:?}"));
+        }
+
+        // Alphanumeric hosts still parse and still go to remote DNS.
+        let t = pullpipe::cli::TargetAddr::parse_str("v246:5432")
+            .expect("IN-05: alphanumeric host must parse");
+        assert_eq!(t.host, "v246");
+        assert_eq!(t.port, 5432);
+
+        // IN-05 CLI leg: `--target 8888:5432` must fail at CLI parse time
+        // (clap usage error, exit 2) — the shorthand never crosses the hello.
+        pullpipe()
+            .args([
+                "local",
+                "--listen",
+                "127.0.0.1:54321",
+                "--target",
+                "8888:5432",
+            ])
+            .assert()
+            .failure()
+            .code(2)
+            .stderr(
+                predicate::str::contains("--target")
+                    .and(predicate::str::contains("numeric shorthand")),
+            );
+    }
+
+    #[test]
     fn dial_timeout_parse() {
         // (a) non-integer value → exit 2, stderr names --dial-timeout
         // (clap's u64 value_parser rejects it at parse time)

@@ -40,6 +40,27 @@ impl TargetAddr {
                 "host must be non-empty and must not have surrounding whitespace, got {s:?}"
             ));
         }
+        // IN-05 (the residual half of CR-01's typo surface, the CR-01 fix's own
+        // optional clause): POSIX getaddrinfo still resolves legacy IPv4 numeric
+        // shorthand with inet_aton semantics — "0" → 0.0.0.0, "127.1" /
+        // "2130706433" → 127.0.0.1, "0x7f000001" → 127.0.0.1 (empirically
+        // verified on the dev macOS host; Windows may error). A shorthand target
+        // crosses the hello verbatim and silently makes the REMOTE dial
+        // loopback/unspecified — the same misdelivery the empty-host CR-01
+        // closed. Reject hosts made purely of ASCII digits and dots (a dotted
+        // shorthand is not a full IP literal — those already returned via the
+        // SocketAddr branch above) and 0x-prefixed hex shorthand; no legitimate
+        // hostname is lost.
+        let numeric_shorthand = host.chars().all(|c| c.is_ascii_digit() || c == '.');
+        let hex_shorthand = host
+            .strip_prefix("0x")
+            .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()));
+        if numeric_shorthand || hex_shorthand {
+            return Err(format!(
+                "host must not be a legacy numeric shorthand — {host:?} resolves via inet_aton \
+                 to a loopback/unspecified address; use a hostname or a full IP literal, got {s:?}"
+            ));
+        }
         let port: u16 = p.parse().map_err(|_| format!("invalid port {p:?}"))?;
         if port == 0 {
             return Err("port must be 1..=65535".into());
