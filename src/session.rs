@@ -23,13 +23,12 @@ use std::time::Duration;
 use futures::FutureExt;
 use futures::io::{AsyncRead as FAsyncRead, AsyncWrite as FAsyncWrite};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 use yamux::{Connection, Mode, Stream};
 
 use crate::hello::{HelloRole, read_control_hello, write_control_hello};
-use crate::pump::{Resettable, configure_tcp};
+use crate::pump::Resettable;
 
 /// D-03's locked ping cadence (injectable via `SessionConfig::hb_interval`).
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
@@ -519,8 +518,8 @@ fn on_inbound(
 /// erroring (D-01). The tick's re-poll lets the internal RTT sampler emit a
 /// genuine yamux PING at the locked cadence (D-04).
 #[allow(clippy::too_many_arguments)] // the pieces are the fixed session topology
-async fn drive_task(
-    plain: Compat<TcpStream>,
+async fn drive_task<S>(
+    plain: S,
     cfg: yamux::Config,
     mode: Mode,
     mut streams_tx: mpsc::Sender<Stream>,
@@ -531,7 +530,9 @@ async fn drive_task(
     live_streams: Arc<AtomicUsize>,
     data_cap: usize,
     timings: SessionConfig,
-) {
+) where
+    S: FAsyncRead + FAsyncWrite + Unpin,
+{
     let counting = CountingIo {
         inner: plain,
         last_activity: last_activity.clone(),
@@ -659,13 +660,19 @@ async fn drive_task(
 /// stream (the control, yamux id 1), validates its `[1][ROLE_REMOTE]` hello
 /// and replies `[1][ROLE_LOCAL]` — strict: any version/role mismatch tears the
 /// session down with ONE diagnostic line before any data stream is served.
-pub async fn accept_ready(
-    sock: TcpStream,
+pub async fn accept_ready<S>(
+    conn: S,
+    peer: Option<std::net::SocketAddr>,
     cfg: yamux::Config,
     timings: SessionConfig,
-) -> io::Result<SessionHandle> {
-    configure_tcp(&sock)?;
-    let peer = sock.peer_addr().ok();
+) -> io::Result<SessionHandle>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    // D-04-04 seam ownership: the CALLER owns the raw byte stream — it
+    // configures the underlying socket (the single nodelay home) and captures
+    // the peer address BEFORE the Noise wrap; this module only consumes a
+    // generic async byte stream (tokio traits, compat-shimmed into the drive).
     let SessionShared {
         alive,
         alive_tx,
@@ -677,7 +684,7 @@ pub async fn accept_ready(
     let (streams_tx, mut streams_rx) = mpsc::channel::<Stream>(MAX_NUM_STREAMS);
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<DriveCmd>();
     let drive = tokio::spawn(drive_task(
-        sock.compat(),
+        conn.compat(),
         cfg,
         Mode::Server,
         streams_tx,
@@ -758,12 +765,18 @@ pub async fn accept_ready(
 /// physical dial and its TCP configuration; this opens the control stream
 /// (yamux id 1) FIRST, writes `[1][ROLE_REMOTE]`, and validates the local
 /// reply `[1][ROLE_LOCAL]` — strict and bounded, teardown on any mismatch.
-pub async fn establish(
-    sock: TcpStream,
+pub async fn establish<S>(
+    conn: S,
+    peer: Option<std::net::SocketAddr>,
     cfg: yamux::Config,
     timings: SessionConfig,
-) -> io::Result<SessionHandle> {
-    let peer = sock.peer_addr().ok();
+) -> io::Result<SessionHandle>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    // D-04-04 seam ownership — the same caller-owns-the-raw-stream contract as
+    // `accept_ready`: configuration and the peer label are the caller's, the
+    // byte-stream seam below is fully generic.
     let SessionShared {
         alive,
         alive_tx,
@@ -775,7 +788,7 @@ pub async fn establish(
     let (streams_tx, streams_rx) = mpsc::channel::<Stream>(MAX_NUM_STREAMS);
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<DriveCmd>();
     let drive = tokio::spawn(drive_task(
-        sock.compat(),
+        conn.compat(),
         cfg,
         Mode::Client,
         streams_tx,

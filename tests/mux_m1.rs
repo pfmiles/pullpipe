@@ -152,10 +152,12 @@ mod mux_m1 {
             .await
             .expect("session pair physical accept must land");
         drop(listener);
+        let accepted_peer = accepted.peer_addr().ok();
+        let dialed_peer = dialed.peer_addr().ok();
         let handshake = async {
             tokio::join!(
-                session::accept_ready(accepted, cfg.clone(), timings),
-                session::establish(dialed, cfg, timings),
+                session::accept_ready(accepted, accepted_peer, cfg.clone(), timings),
+                session::establish(dialed, dialed_peer, cfg, timings),
             )
         };
         let (local, remote) = tokio::time::timeout(Duration::from_secs(10), handshake)
@@ -344,7 +346,8 @@ mod mux_m1 {
         });
         let accept_task = tokio::spawn(async move {
             let (sock, _peer) = listener.accept().await.expect("rejection accept");
-            session::accept_ready(sock, cfg2, SessionConfig::production()).await
+            let peer = sock.peer_addr().ok();
+            session::accept_ready(sock, peer, cfg2, SessionConfig::production()).await
         });
         let outcome = tokio::time::timeout(Duration::from_secs(10), accept_task)
             .await
@@ -450,7 +453,8 @@ mod mux_m1 {
         });
         let accept_task = tokio::spawn(async move {
             let (sock, _peer) = listener.accept().await.expect("stray accept");
-            session::accept_ready(sock, cfg2, SessionConfig::production()).await
+            let peer = sock.peer_addr().ok();
+            session::accept_ready(sock, peer, cfg2, SessionConfig::production()).await
         });
         let cap = log_capture();
         let before = cap.lock().unwrap().len();
@@ -617,8 +621,10 @@ mod mux_m1 {
                     if configure_tcp(&sock).is_err() {
                         continue;
                     }
+                    let peer = sock.peer_addr().ok();
                     if let Ok(session) = session::establish(
                         sock,
+                        peer,
                         session::yamux_config(),
                         SessionConfig::production(),
                     )
@@ -1413,10 +1419,11 @@ mod mux_m1 {
             spawn_silent_death_remote("death fixture", dialed, cfg.clone());
 
         // The local side: the production accept_ready with the fast heartbeat.
+        let accepted_peer = accepted.peer_addr().ok();
         let local = Arc::new(
             tokio::time::timeout(
                 Duration::from_secs(10),
-                session::accept_ready(accepted, cfg, timings),
+                session::accept_ready(accepted, accepted_peer, cfg, timings),
             )
             .await
             .expect("death fixture: accept_ready must resolve within 10 s")
@@ -1521,10 +1528,11 @@ mod mux_m1 {
         drop(listener);
         let (remote_task, inject_tx) =
             spawn_silent_death_remote("stale_session_never_reaches_client", dialed, cfg.clone());
+        let accepted_peer = accepted.peer_addr().ok();
         let local = Arc::new(
             tokio::time::timeout(
                 Duration::from_secs(10),
-                session::accept_ready(accepted, cfg, timings),
+                session::accept_ready(accepted, accepted_peer, cfg, timings),
             )
             .await
             .expect("stale fixture: accept_ready must resolve within 10 s")
@@ -1769,10 +1777,11 @@ mod mux_m1 {
         drop(listener);
         let (remote_task, inject_tx) =
             spawn_silent_death_remote("heartbeat_dead_peer", dialed, cfg.clone());
+        let accepted_peer = accepted.peer_addr().ok();
         let local = Arc::new(
             tokio::time::timeout(
                 Duration::from_secs(10),
-                session::accept_ready(accepted, cfg, timings),
+                session::accept_ready(accepted, accepted_peer, cfg, timings),
             )
             .await
             .expect("heartbeat_dead_peer: accept_ready must resolve within 10 s")

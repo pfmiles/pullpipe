@@ -94,7 +94,10 @@ async fn establish_and_serve<R: TargetResolver>(
         Err(_) => anyhow::bail!("ready dial to {local} timed out"),
     };
     configure_tcp(&sock)?;
-    let session = session::establish(sock, session::yamux_config(), SessionConfig::production())
+    // D-04-04 seam ownership: configure and capture the peer BEFORE the
+    // transport wrap — the session seam consumes only a generic byte stream.
+    let peer = sock.peer_addr().ok();
+    let session = session::establish(sock, peer, session::yamux_config(), SessionConfig::production())
         .await
         .map_err(|e| anyhow::anyhow!("session establishment with {local} failed: {e}"))?;
     while let Some(stream) = session.next_inbound_stream().await {

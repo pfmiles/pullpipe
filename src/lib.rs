@@ -1,8 +1,10 @@
 pub mod cli;
 pub mod config;
+pub mod crypto;
 pub mod hello;
 pub mod local;
 pub mod logging;
+pub mod pairing;
 pub mod policy;
 pub mod pump;
 pub mod relay;

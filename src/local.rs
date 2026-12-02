@@ -111,15 +111,28 @@ pub async fn session_acceptor(
     session_tx: mpsc::Sender<Arc<SessionHandle>>,
 ) {
     while let Some(sock) = ready_rx.recv().await {
+        // D-04-04 seam ownership: the acceptor owns the raw socket — configure
+        // it (the single nodelay home) and capture the peer label BEFORE any
+        // transport wrap; `accept_ready` below only consumes a generic byte
+        // stream and the pre-captured address.
+        if let Err(e) = configure_tcp(&sock) {
+            reset(&sock);
+            tracing::info!("ready dial configuration failed: {e}");
+            continue;
+        }
         let peer = sock
             .peer_addr()
             .map(|p| p.to_string())
             .unwrap_or_else(|_| "unknown peer".into());
-        let session =
-            match session::accept_ready(sock, session::yamux_config(), SessionConfig::production())
-                .await
-            {
-                Ok(session) => Arc::new(session),
+        let peer_addr = sock.peer_addr().ok();
+        let session = match session::accept_ready(
+            sock,
+            peer_addr,
+            session::yamux_config(),
+            SessionConfig::production(),
+        )
+        .await
+        {                Ok(session) => Arc::new(session),
                 Err(e) => {
                     tracing::info!("session from {peer} failed: {e}");
                     continue;
