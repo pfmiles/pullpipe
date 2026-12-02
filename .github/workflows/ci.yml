@@ -16,6 +16,10 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all-targets
+      # RELY-01 machine gate: the relay subtree must stay dumb — no crypto crate
+      # symbol and no outbound-dial primitive may ever enter src/relay.rs (the
+      # in-test self-scan captures this too; this step fails the whole matrix job).
+      - run: '! grep -nE "snow|argon2|noise_|chacha|blake2|TcpStream::connect|lookup_host" src/relay.rs'
   musl-static:
     runs-on: ubuntu-latest
     steps:
@@ -27,3 +31,6 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo build --release --target x86_64-unknown-linux-musl
       - run: file target/x86_64-unknown-linux-musl/release/pullpipe | grep -qE 'statically linked|static-pie linked'
+      # Boot-and-exit smoke: the musl relay artifact must now RUN, not just
+      # be file-verified (Three-OS Topology Watch Items, Phase 4).
+      - run: target/x86_64-unknown-linux-musl/release/pullpipe --help
