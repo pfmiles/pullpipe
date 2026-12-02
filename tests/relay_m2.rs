@@ -412,7 +412,7 @@ mod relay_m2 {
         serve.abort();
     }
 
-    /// ── 04-04 first-contact fixtures ──────────────────────────────────────
+    // ── 04-04 first-contact fixtures ────────────────────────────────────────
 
     /// Bind an in-process echo listener (direct_m0 donor shape): reads bytes
     /// and writes them straight back until the peer closes.
@@ -520,7 +520,7 @@ mod relay_m2 {
         // all inside the pool), so the client retries across the bounded
         // READY_WAIT resets until one attempt rides the live session.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        let (mut client, mut got) = loop {
+        let (mut client, got) = loop {
             let mut client = connect_retry(local_port, "e2e").await;
             let mut got = vec![0u8; PAYLOAD_A.len()];
             let outcome = tokio::time::timeout(Duration::from_secs(10), async {
