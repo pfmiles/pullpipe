@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 04
 current_phase_name: Relay + Pairing + Crypto + Reconnect (M2)
-status: executing
-stopped_at: Completed 04-04-PLAN.md
-last_updated: "2026-12-02T14:40:26.541Z"
+status: verifying
+stopped_at: Completed 04-05-PLAN.md
+last_updated: "2026-12-02T15:11:05.569Z"
 last_activity: 2026-12-02
 last_activity_desc: Phase 04 execution started
-state_head: c437d95e1eb6fad8ec393399acda1d9e38cc16f0
+state_head: 94d4d35f02c94c47d7bf57975c0f4b8997d311d5
 progress:
   total_phases: 5
   completed_phases: 3
   total_plans: 15
-  completed_plans: 14
+  completed_plans: 15
 milestone_name: milestone
 ---
 
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-11-30)
 
 Phase: 04 (Relay + Pairing + Crypto + Reconnect (M2)) — EXECUTING
 Plan: 5 of 5
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-02 — Phase 04 execution started
 
 Progress: [██████░░░░] 60% · [░░░░░░░░░░░░░░░░░░░░] 7/7 plans
@@ -76,6 +76,7 @@ Progress: [██████░░░░] 60% · [░░░░░░░░░�
 | Phase 04 P02 | 20 min | 3 tasks | 3 files |
 | Phase 04 P03 | 45 min | 2 tasks | 11 files |
 | Phase 04 P04 | 60 min | 3 tasks | 13 files |
+| Phase 04 P05 | 52 min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -137,6 +138,10 @@ Recent decisions affecting current work:
 - [Phase 04]: in-process fixtures assemble production internals; run ctrl-c cannot register under a test runtime
 - [Phase 04]: statics-writing call sites deferred to 04-05; keys module and fixtures shipped here
 - [Phase 04]: the relay flag lives on LocalArgs only; remote names the relay via connect and pair-code
+- [Phase 04]: reconnect-slot-key sorts the two public keys so both ends hash identical bytes
+- [Phase 04]: statics_dir None is the no-disk fixture path; the maintainer persists via keys_dir
+- [Phase 04]: killable JoinSet relay makes fixture outages REAL (aborted splices)
+- [Phase 04]: T4/T5 through-relay legs remain donor-proven; T1/T2 re-ridden in the reconnect fixture
 
 ### Pending Todos
 
@@ -162,6 +167,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-02T14:39:33.113Z
-Stopped at: Completed 04-04-PLAN.md
+Last session: 2026-12-02T15:11:04.813Z
+Stopped at: Completed 04-05-PLAN.md
 Resume file: None

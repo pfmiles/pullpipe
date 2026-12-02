@@ -107,7 +107,7 @@ Plans:
 - [x] 04-04-PLAN.md — First contact + statics: XXpsk0 through the spliced relay, wrong-code legs, persisted statics + KK primitive
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 04-05-PLAN.md — Reconnect + phase gate: both-role maintainers, reconnect-without-repair, T1–T5 through the relay, full-suite regression
+- [x] 04-05-PLAN.md — Reconnect + phase gate: both-role maintainers, reconnect-without-repair, T1–T5 through the relay, full-suite regression
 
 ### Phase 5: Polish (M3)
 
@@ -147,5 +147,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 | 1. Scaffolding & Toolchain | 4/4 | Complete    | 2026-10-23 |
 | 2. Direct Mode (M0) | 3/3 | Complete    | 2026-12-01 |
 | 3. Multiplexing & Concurrency (M1) | 3/3 | Complete    | 2026-12-02 |
-| 4. Relay + Pairing + Crypto + Reconnect (M2) | 4/5 | In Progress | - |
+| 4. Relay + Pairing + Crypto + Reconnect (M2) | 5/5 | In Progress | - |
 | 5. Polish (M3) | TBD | Not started | - |
