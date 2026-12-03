@@ -50,17 +50,25 @@ pub struct AuditWriter {
 
 impl AuditWriter {
     /// Create parent directories and open for append; `create(true)` so a
-    /// first run produces an empty file the tests can assert on.
+    /// first run produces an empty file the tests can assert on. On unix a
+    /// FRESH file is created 0600 owner-only (the keys.rs CRYP-03 precedent:
+    /// `OpenOptionsExt::mode` before the open — no umask-perms window), so
+    /// flow metadata never lands world-readable on CLI/launchd runs the way
+    /// the systemd template's UMask=0077 already makes it (R-05-07).
     pub fn open(path: &Path) -> std::io::Result<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = opts.open(path)?;
         Ok(Self {
             file: Mutex::new(file),
             path: path.to_path_buf(),

@@ -376,3 +376,28 @@ fn unwritable_audit_path_fails_fast() {
         "stderr must name the audit failure, got: {output}"
     );
 }
+
+/// R-05-07 (the keys.rs CRYP-03 precedent): a FRESH audit file is created
+/// 0600 owner-only on unix — the schema is secret-free, but flow metadata
+/// (peer addresses, targets, byte counts) must not sit world-readable on
+/// CLI/launchd runs that lack the systemd template's UMask=0077.
+#[test]
+fn audit_file_created_0600_owner_only() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("mode");
+        let path = dir.join("audit.jsonl");
+        let writer = pullpipe::audit::AuditWriter::open(&path).expect("out-of-the-box open");
+        let mode = std::fs::metadata(&path)
+            .expect("audit file exists after open")
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o777,
+            0o600,
+            "a fresh audit file must be created 0600 owner-only (got {mode:o})"
+        );
+        drop(writer);
+    }
+}
