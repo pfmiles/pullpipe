@@ -212,14 +212,22 @@ fn spawn_netns_child(net: &NetEnv, prog: &str, args: &[String], envs: &std::path
 }
 
 /// One client flow through the local listener: write payload, read the echo
-/// (bounded), return the echoed prefix.
-async fn client_flow(local_port: u16, payload: &[u8]) -> Vec<u8> {
+/// (bounded), return the echoed prefix. `None` means "not serving/not ready
+/// yet" (connect refused, or the write/first-read aborted) — the spawned
+/// local needs real startup time, so a refused connect is an expected
+/// transient state that the CALLER's bounded wait loop retries (the
+/// `connect_retry` harness pattern of tests/relay_m2.rs), never a
+/// bare-connect panic.
+async fn client_flow(local_port: u16, payload: &[u8]) -> Option<Vec<u8>> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
-    let mut client = TcpStream::connect(("127.0.0.1", local_port))
-        .await
-        .expect("client connect");
-    client.write_all(payload).await.expect("write");
+    let mut client = match TcpStream::connect(("127.0.0.1", local_port)).await {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    if client.write_all(payload).await.is_err() {
+        return None;
+    }
     let mut buf = vec![0u8; 64 * 1024];
     let mut got = Vec::with_capacity(payload.len());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -233,7 +241,7 @@ async fn client_flow(local_port: u16, payload: &[u8]) -> Vec<u8> {
         }
     }
     got.truncate(payload.len());
-    got
+    Some(got)
 }
 
 fn kill9(child: &mut Child) {
@@ -248,9 +256,12 @@ fn kill9(child: &mut Child) {
 async fn wait_first_flow(local_port: u16, payload: &[u8], budget: Duration) {
     let deadline = tokio::time::Instant::now() + budget;
     loop {
-        let got = client_flow(local_port, payload).await;
-        if got == payload {
-            return;
+        // None = the listener/session is not serving yet (refused connect) —
+        // retry within the deadline instead of failing the first attempt.
+        if let Some(got) = client_flow(local_port, payload).await {
+            if got == payload {
+                return;
+            }
         }
         if tokio::time::Instant::now() > deadline {
             panic!(
@@ -296,18 +307,53 @@ impl NetEnv {
     }
 
     fn sh_in(&self, args: &[&str], what: &str) {
+        // `ip netns exec <name> <program> <args…>` — the FIRST word after the
+        // netns name is the PROGRAM to exec inside the netns, so the ip
+        // subcommand keyword must follow an explicit `ip` program argument.
+        // Without it, `link set dev lo up` execs the host's coreutils
+        // `link` with 4 args — exactly the CI 47105750521 signature
+        // (`error: 2 values required for '<FILES> <FILES>' but 4 were
+        // provided` + `Usage: link FILE1 FILE2`) — and lo never comes up.
+        // The exec'd `ip` resolves via the sudo secure_path (/usr/sbin —
+        // the same resolution the privileged_ok probe already validated).
         let mut c = root_cmd("ip");
         c.arg("netns").arg("exec").arg(&self.name);
+        c.arg("ip");
         for a in args {
             c.arg(a);
         }
         assert!(c.status().expect("ip spawn").success(), "ip {what} failed");
     }
 
-    fn set_loss(&self, percent: u16) {
+    /// Delete pp0's root qdisc iff a netem qdisc is actually present.
+    /// Deleting when none exists fails with `Cannot delete qdisc with handle
+    /// of zero` (the kernel-default qdisc has no handle) — the EXPECTED
+    /// no-op case on a fresh veth. Showing first turns that error into a
+    /// silent no-op instead of a scary-but-tolerated stderr line; if a real
+    /// netem qdisc IS present the del runs best-effort (teardown never
+    /// asserts — T-05-04).
+    fn del_qdisc_if_netem(&self) {
+        let mut probe = root_cmd("tc");
+        probe
+            .arg("qdisc")
+            .arg("show")
+            .arg("dev")
+            .arg("pp0")
+            .arg("root");
+        let has_netem = probe
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains("netem"))
+            .unwrap_or(false);
+        if !has_netem {
+            return;
+        }
         let mut c = root_cmd("tc");
         c.arg("qdisc").arg("del").arg("dev").arg("pp0").arg("root");
-        let _ = c.status();
+        let _ = c.status(); // best-effort — teardown never asserts (T-05-04)
+    }
+
+    fn set_loss(&self, percent: u16) {
+        self.del_qdisc_if_netem();
         let mut c = root_cmd("tc");
         c.arg("qdisc")
             .arg("add")
@@ -324,17 +370,13 @@ impl NetEnv {
     }
 
     fn clear_loss(&self) {
-        let mut c = root_cmd("tc");
-        c.arg("qdisc").arg("del").arg("dev").arg("pp0").arg("root");
-        let _ = c.status();
+        self.del_qdisc_if_netem();
     }
 }
 
 impl Drop for NetEnv {
     fn drop(&mut self) {
-        let mut c = root_cmd("tc");
-        c.arg("qdisc").arg("del").arg("dev").arg("pp0").arg("root");
-        let _ = c.status();
+        self.del_qdisc_if_netem();
         let mut c = root_cmd("ip");
         c.arg("link").arg("del").arg("pp0");
         let _ = c.status();
@@ -446,14 +488,19 @@ fn netem_loss_flows_complete() {
     net.set_loss(10);
     for i in 0..12u32 {
         let payload = format!("loss-{i:02}-").into_bytes();
-        let got = rt.block_on(client_flow(local_port, &payload));
+        // Post-wait the listener is proven serving: connect must land.
+        let got = rt
+            .block_on(client_flow(local_port, &payload))
+            .expect("flow connect under loss must land on the serving local listener");
         assert_eq!(
             got, payload,
             "flow {i} must complete byte-identically under 10 % loss"
         );
     }
     net.clear_loss();
-    let got = rt.block_on(client_flow(local_port, b"post-loss"));
+    let got = rt
+        .block_on(client_flow(local_port, b"post-loss"))
+        .expect("post-loss flow connect must land on the serving local listener");
     assert_eq!(got, b"post-loss");
 
     kill9(&mut local);
