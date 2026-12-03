@@ -144,3 +144,17 @@ standing rule).
 
 _Verified: 2026-12-03T03:17Z_
 _Verifier: DeepSeek (gsd-verifier, inline — no dispatch depth in this runtime, per the project's established phase-4 convention)_
+
+---
+
+## CI Closure Addendum (2026-12-03)
+
+The deferred 3-OS authority note is closed: GitHub Actions run **47035522909** on the
+final tree (HEAD `24d352d`) completed with **4/4 jobs green** — `check` on
+ubuntu-latest, macos-latest, and windows-latest (fmt · clippy -D warnings · cargo test
+--all-targets · RELY-01 dumb-relay grep gate) plus `musl-static` (static-pie release
+build + `--help` boot smoke). This run exercised on the phase-4 tree the windows-only
+defects that local macOS parity could not see: the cfg(windows) `needless_return`
+clippy failure (fixed `621c810`), the 1 MiB windows main-thread stack overflow of
+spawned binaries (fixed `0ddf820` — /STACK 8 MiB), and the pwsh-vs-bash `!` negation
+failure of the RELY-01 grep gate (fixed `419b040`).
