@@ -170,7 +170,7 @@ pub async fn attach_relay_once(
         .await
         .map_err(|_| anyhow::anyhow!("kk handshake with {peer} timed out"))?
         .map_err(|e| anyhow::anyhow!("kk handshake with {peer} failed: {e}"))?,
-        Envelope::First(psk, used_code, corrupt_bundle) => {
+        Envelope::First(psk, _used_code, corrupt_bundle) => {
             let fc = tokio::time::timeout(
                 ATTACH_TIMEOUT,
                 crate::crypto::handshake_xxpsk0(sock, &psk, true),
@@ -179,8 +179,10 @@ pub async fn attach_relay_once(
             .map_err(|_| anyhow::anyhow!("noise handshake with {peer} timed out"))?
             .map_err(|e| anyhow::anyhow!("noise handshake with {peer} failed: {e}"))?;
             if corrupt_bundle.is_none() {
+                // D-05-11: the pairing code is secret material — never logged
+                // (a code-tracking completion line used to sit here; removed).
                 tracing::info!(
-                    "relay re-pair completed (first contact after persistence loss; code {used_code}) — statics persist for future KK reconnects"
+                    "relay re-pair completed (first contact after persistence loss) — statics persist for future KK reconnects"
                 );
             }
             let material = PairingMaterial {
