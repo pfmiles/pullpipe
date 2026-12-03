@@ -158,7 +158,13 @@ fn audit_and_logs_leak_no_secrets() {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).ok();
         }
-        let psk_marker: String = psk_bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let psk_marker: String = psk_bytes
+            .iter()
+            .fold(String::with_capacity(64), |mut s, b| {
+                use std::fmt::Write;
+                let _ = write!(s, "{b:02x}");
+                s
+            });
 
         // Capture tracing into a shared buffer — the mux_m1 discipline: a
         // second install in this process PANICS loudly instead of silently
