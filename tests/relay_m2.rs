@@ -532,6 +532,7 @@ mod relay_m2 {
                 &pullpipe::remote::GetAddrInfo,
                 pullpipe::crypto::EnvelopeKey::Plaintext,
                 Some(CODE.to_string()),
+                None,
             )
             .await;
         });
@@ -611,6 +612,7 @@ mod relay_m2 {
                 &pullpipe::remote::GetAddrInfo,
                 pullpipe::crypto::EnvelopeKey::Plaintext,
                 Some(CODE_B.to_string()),
+                None,
             )
             .await;
         });
@@ -767,6 +769,7 @@ mod relay_m2 {
             Some(CODE.to_string()),
             statics_dir.clone(),
             Duration::from_millis(250),
+            None,
         ));
 
         // First pairing: deadline-guarded flow until the echo round-trips.

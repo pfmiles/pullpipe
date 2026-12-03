@@ -9,11 +9,13 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
+use crate::audit::{AuditEntry, AuditWriter, EVENT_FLOW, rfc3339_ms};
 use crate::cli::{RemoteArgs, TargetAddr};
 use crate::config::ConfigError;
 use crate::crypto::{AnyTransport, EnvelopeKey, NoopTransport, handshake_xxpsk0};
@@ -67,6 +69,7 @@ pub async fn redial_loop<R: TargetResolver>(
     resolver: &R,
     key: EnvelopeKey,
     pair_code: Option<String>,
+    audit: Option<Arc<AuditWriter>>,
 ) {
     // Direct mode never touches statics, but the shared attempt signature
     // takes the R-04-02/R-04-04 persistence gate; a throwaway instance is
@@ -81,6 +84,7 @@ pub async fn redial_loop<R: TargetResolver>(
             pair_code.as_deref(),
             None,
             &mut gate,
+            audit.clone(),
         )
         .await
         {
@@ -106,6 +110,7 @@ async fn establish_and_serve<R: TargetResolver>(
     pair_code: Option<&str>,
     statics_dir: Option<&std::path::Path>,
     persist_gate: &mut PersistenceGate,
+    audit: Option<Arc<AuditWriter>>,
 ) -> anyhow::Result<()> {
     let sock = match tokio::time::timeout(
         READY_OP_TIMEOUT,
@@ -197,7 +202,7 @@ async fn establish_and_serve<R: TargetResolver>(
                 }
             }
         }
-        return serve_session(wrapped, peer, local, dial_timeout, resolver).await;
+        return serve_session(wrapped, peer, local, dial_timeout, resolver, audit).await;
     }
     let wrapped = match key {
         EnvelopeKey::Psk(psk) => {
@@ -209,7 +214,7 @@ async fn establish_and_serve<R: TargetResolver>(
         }
         EnvelopeKey::Plaintext => AnyTransport::Plain(NoopTransport::new(sock)),
     };
-    serve_session(wrapped, peer, local, dial_timeout, resolver).await
+    serve_session(wrapped, peer, local, dial_timeout, resolver, audit).await
 }
 
 enum RemoteEnvelope {
@@ -262,6 +267,7 @@ async fn serve_session<R: TargetResolver>(
     local: &TargetAddr,
     dial_timeout: std::option::Option<Duration>,
     resolver: &R,
+    audit: Option<Arc<AuditWriter>>,
 ) -> anyhow::Result<()> {
     let session = session::establish(
         wrapped,
@@ -271,6 +277,13 @@ async fn serve_session<R: TargetResolver>(
     )
     .await
     .map_err(|e| anyhow::anyhow!("session establishment with {local} failed: {e}"))?;
+    // D-05-02: the audit "source" is the tunnel peer address seen at accept —
+    // direct mode: the local machine's dialed address; relay mode: the relay's
+    // address (the data hello carries no client-addr field; the locked wire
+    // contract stays closed). Mirrors session::peer_label.
+    let peer_label = peer
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| "unknown peer".to_string());
     while let Some(stream) = session.next_inbound_stream().await {
         let stream = session.wrap_inbound_stream(stream);
         // Task-per-stream (MUX-03): the per-flow pump spawned like the local
@@ -278,7 +291,14 @@ async fn serve_session<R: TargetResolver>(
         // stays inside setup_flow, borrowed inline (never across the spawn).
         match setup_flow(stream, dial_timeout, resolver).await {
             Ok((stream, target_sock, target_str)) => {
-                tokio::spawn(run_flow(stream, target_sock, target_str));
+                tokio::spawn(run_flow(
+                    stream,
+                    target_sock,
+                    target_str,
+                    audit.clone(),
+                    peer_label.clone(),
+                    Instant::now(),
+                ));
             }
             Err(e) => {
                 // The stream was dropped without `poll_close` → yamux RST →
@@ -357,8 +377,18 @@ async fn setup_flow<R: TargetResolver>(
 /// The per-stream pump task: splice the session stream leg to the target with
 /// the D-06 close lines — IN-04 discipline: graceful close prints byte counts,
 /// error close prints the reason only (no fabricated `0 -> 0` after real
-/// traffic).
-async fn run_flow(stream: SessionStream, target_sock: TcpStream, target_str: String) {
+/// traffic). SEC-03/D-05-01: when an audit writer is attached, the SAME
+/// PumpReport becomes one JSONL record (schema fixed in `crate::audit`; the
+/// error arm records the pump's honest 0/0 counts with the real reason —
+/// never a fabricated byte figure).
+async fn run_flow(
+    stream: SessionStream,
+    target_sock: TcpStream,
+    target_str: String,
+    audit: Option<Arc<AuditWriter>>,
+    peer_label: String,
+    started: Instant,
+) {
     let report = pump(stream, target_sock).await;
     match report.reason {
         CloseReason::Graceful => tracing::info!(
@@ -372,6 +402,26 @@ async fn run_flow(stream: SessionStream, target_sock: TcpStream, target_str: Str
             report.reason
         ),
     }
+    if let Some(writer) = audit {
+        let close_reason = match report.reason {
+            CloseReason::Graceful => "Graceful".to_string(),
+            CloseReason::ResetByPeer(kind) => format!("ResetByPeer({kind:?})"),
+            CloseReason::Io(kind) => format!("Io({kind:?})"),
+        };
+        let entry = AuditEntry {
+            ts: rfc3339_ms(std::time::SystemTime::now()),
+            event: EVENT_FLOW,
+            source: peer_label,
+            target: target_str,
+            bytes_up: report.client_to_target,
+            bytes_down: report.target_to_client,
+            close_reason,
+            duration_ms: started.elapsed().as_millis() as u64,
+        };
+        if let Err(e) = writer.record(&entry) {
+            tracing::error!("audit record write failed: {e}");
+        }
+    }
 }
 
 /// Run the fixed-interval re-dial loop until Ctrl-C. D-03's CLI flag binds
@@ -381,6 +431,26 @@ async fn run_flow(stream: SessionStream, target_sock: TcpStream, target_str: Str
 /// consumes.
 pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
     let dial_timeout = timeout_from_flag(args.dial_timeout);
+    // SEC-03 / D-05-03 / D-05-12: resolve the audit writer UP FRONT — default
+    // state-dir path, --audit-file override, --no-audit opt-out — and FAIL
+    // FAST on an unwritable path (the trust record must never silently
+    // vanish).
+    let audit = if args.no_audit {
+        None
+    } else {
+        let path = args
+            .audit_file
+            .clone()
+            .unwrap_or_else(crate::audit::default_audit_file);
+        let writer = crate::audit::AuditWriter::open(&path).map_err(|e| {
+            ConfigError::Runtime(format!(
+                "cannot open audit log {}: {e}",
+                path.display()
+            ))
+        })?;
+        tracing::info!("audit log: {}", writer.path().display());
+        Some(Arc::new(writer))
+    };
     // Relay mode (pair_code) needs NO direct-mode keyfile — the PSK derives
     // from the code; the keyfile branch below (CRYP-04 encrypted-by-default,
     // auto-generated 0600, --no-encrypt warned bypass) is direct-mode only,
@@ -418,10 +488,11 @@ pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
                     code,
                     keys::keys_dir(),
                     REDIAL_INTERVAL,
+                    audit,
                 )
                 .await;
             } else {
-                redial_loop(args.connect, dial_timeout, &GetAddrInfo, key, None).await;
+                redial_loop(args.connect, dial_timeout, &GetAddrInfo, key, None, audit).await;
             }
         } => {}
         _ = tokio::signal::ctrl_c() => {
@@ -443,6 +514,7 @@ pub async fn relay_redial_loop<R: TargetResolver>(
     pair_code: Option<String>,
     statics_dir: std::path::PathBuf,
     redial: Duration,
+    audit: Option<Arc<AuditWriter>>,
 ) {
     // R-04-04: the corrupt-bundle gate lives for the whole process run so the
     // actionable WARN fires exactly once and save attempts are suppressed on
@@ -457,6 +529,7 @@ pub async fn relay_redial_loop<R: TargetResolver>(
             pair_code.as_deref(),
             Some(&statics_dir),
             &mut persist_gate,
+            audit.clone(),
         )
         .await
         {

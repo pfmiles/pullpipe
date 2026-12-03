@@ -209,6 +209,19 @@ pub struct RemoteArgs {
         help = "Disable the Noise encryption layer (debugging only — prints a loud warning)"
     )]
     pub no_encrypt: bool, // CRYP-04 escape hatch, never the default
+    #[arg(
+        long = "audit-file",
+        value_name = "PATH",
+        conflicts_with = "no_audit",
+        help = "Audit log path (SEC-03; default: <XDG state dir>/pullpipe/audit.jsonl)"
+    )]
+    pub audit_file: Option<PathBuf>, // SEC-03: explicit trust-record destination
+    #[arg(
+        long = "no-audit",
+        conflicts_with = "audit_file",
+        help = "Disable the per-flow JSONL audit record (SEC-03 opt-out)"
+    )]
+    pub no_audit: bool, // SEC-03 explicit opt-out; on-by-default trust record
 }
 
 /// Runs the dumb relay that splices two encrypted tunnels together.

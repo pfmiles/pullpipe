@@ -1,3 +1,4 @@
 /target
+.codegraph/
 .planning/milestone.lock
 .planning/ui-reviews/

@@ -197,6 +197,7 @@ mod direct_m0 {
                 &resolver,
                 pullpipe::crypto::EnvelopeKey::Psk(psk),
                 None,
+            None,
             )
             .await;
         });
@@ -362,6 +363,7 @@ mod direct_m0 {
                 &resolver,
                 pullpipe::crypto::EnvelopeKey::Psk(psk),
                 None,
+            None,
             )
             .await;
         });
@@ -550,6 +552,7 @@ mod direct_m0 {
                 &resolver,
                 pullpipe::crypto::EnvelopeKey::Psk(psk),
                 None,
+            None,
             )
             .await;
         });
@@ -638,6 +641,7 @@ mod direct_m0 {
                 &resolver,
                 pullpipe::crypto::EnvelopeKey::Psk(psk),
                 None,
+            None,
             )
             .await;
         });
@@ -773,6 +777,7 @@ mod direct_m0 {
                 &resolver,
                 pullpipe::crypto::EnvelopeKey::Psk(psk),
                 None,
+            None,
             )
             .await;
         });
@@ -898,6 +903,7 @@ mod direct_m0 {
                 &resolver,
                 pullpipe::crypto::EnvelopeKey::Psk(psk),
                 None,
+            None,
             )
             .await;
         });
