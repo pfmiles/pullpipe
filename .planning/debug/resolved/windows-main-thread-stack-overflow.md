@@ -73,6 +73,10 @@ files_changed: [".cargo/config.toml"]
   checked: quality battery on the fixed tree + differential flake check of tests/relay_m2
   found: cargo fmt --check ✓; cargo clippy --all-targets -- -D warnings ✓; cargo test --all-targets: every target green except relay_m2 10/12 — relay_m2's two e2e tests flake under full-suite load on this dev host (identical failure profile with and without .cargo/config.toml: 3 rounds each; green in isolation; green on all 4 CI platforms in run 47026949809, where only the two stack tests failed). Fix committed as 0ddf820.
   implication: the windows-msvc-only link flag is inert for this host (target-scoped rustflags never apply to host builds — theory matches the 3+3 differential); local gates stay green; the /STACK effect will be conclusively judged by the next windows CI run.
+- timestamp: 2026-12-03T12:22:00+08:00
+  checked: verification-refresh decision — `gsd_run query verification.status .planning/phases/04-relay-pairing-crypto-reconnect-m2`
+  found: engine reports status `passed`, `next_action: Verification passed — continue.`, no covered-file drift signal (the only source-tree change is `.cargo/config.toml`, which no verifier digest covers; session + KB docs live under `.planning/debug/`)
+  implication: decision = do NOT refresh — no stale-resume (#4682) run, no fabricated digest change; the digest legitimately covers source behavior, and the windows CI run is the authoritative validator for this build-configuration fix. Docs committed as f3de00c.
 - timestamp: 2026-12-03T11:43:00+08:00
   checked: test file tests/cli_surface.rs (read fully) — the exact children of the two failing tests
   found: usage_errors spawns six exit-2 children including `local --listen 127.0.0.1:54321` (dangling — post-parse validation error); pair_code_subcommand_prints_grouped_code spawns `pullpipe pair-code` (success path)
