@@ -2,7 +2,11 @@
 # to expose, unprivileged, with restart hardening (OPS-02 / D-05-06).
 #
 # Install (operator edits are commented EDIT below):
-#   1. Create the dedicated unprivileged system user (once):
+#   1. Create the dedicated unprivileged system user (once). The group is
+#      created EXPLICITLY: Debian/Ubuntu auto-create a same-name group under
+#      USERGROUPS_ENAB, the RHEL family does not — and the Group=pullpipe
+#      directive below needs that group to exist before the service starts:
+#        sudo groupadd -r pullpipe
 #        sudo useradd --system --home-dir /var/lib/pullpipe --create-home pullpipe
 #   2. Copy the binary to /usr/local/bin/pullpipe
 #   3. sudo cp deploy/pullpipe-remote@.service /etc/systemd/system/

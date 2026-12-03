@@ -54,6 +54,10 @@ opt-out: `--no-audit`) — the systemd unit rebinds the state dir into its `Stat
 ### systemd (Linux relay-side remote)
 
 ```console
+# The group must exist for the unit's Group=pullpipe: Debian/Ubuntu create a
+# same-name group with useradd automatically, the RHEL family does not —
+# create it explicitly so the recipe works on both.
+sudo groupadd -r pullpipe
 sudo useradd --system --home-dir /var/lib/pullpipe --create-home pullpipe
 sudo cp deploy/pullpipe-remote@.service /etc/systemd/system/
 ```

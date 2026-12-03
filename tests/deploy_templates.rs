@@ -16,6 +16,7 @@ fn service_unit_exists_with_required_directives() {
         "[Service]",
         "User=pullpipe",
         "Group=pullpipe",
+        "sudo groupadd -r pullpipe",
         "StateDirectory=pullpipe",
         "Environment=XDG_CONFIG_HOME=/var/lib/pullpipe/config",
         "Environment=XDG_STATE_HOME=/var/lib/pullpipe/state",
