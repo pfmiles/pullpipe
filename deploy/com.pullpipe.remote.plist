@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.pullpipe.remote — run the pullpipe remote agent as a per-user LaunchAgent
+  (OPS-02 / D-05-06). A LaunchAgent runs inside the user's session, so it is
+  unprivileged by construction — there is deliberately no root/system variant.
+
+  Install:
+    1. cp deploy/com.pullpipe.remote.plist ~/Library/LaunchAgents/
+    2. EDIT: replace /Users/USER in WorkingDirectory/StandardOutPath/
+       StandardErrorPath with your home directory; replace RELAY_HOST:9000
+       with your pullpipe relay address; replace 12345678 with a fresh
+       `pullpipe pair-code` value. After the first pairing the statics
+       persist under ~/.config/pullpipe/keys and the --pair-code argument
+       may be dropped — reconnects run KK with no code (RELY-03).
+    3. launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.pullpipe.remote.plist
+
+  Uninstall: launchctl bootout gui/$UID/com.pullpipe.remote
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.pullpipe.remote</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/pullpipe</string>
+        <string>remote</string>
+        <string>--connect</string>
+        <string>RELAY_HOST:9000</string>
+        <string>--pair-code</string>
+        <string>12345678</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>WorkingDirectory</key>
+    <string>/Users/USER</string>
+    <key>StandardOutPath</key>
+    <string>/Users/USER/Library/Logs/pullpipe-remote.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/USER/Library/Logs/pullpipe-remote.err.log</string>
+</dict>
+</plist>

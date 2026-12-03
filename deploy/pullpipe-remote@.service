@@ -1,0 +1,45 @@
+# pullpipe-remote@.service — run the pullpipe remote agent next to the service
+# to expose, unprivileged, with restart hardening (OPS-02 / D-05-06).
+#
+# Install (operator edits are commented EDIT below):
+#   1. Create the dedicated unprivileged system user (once):
+#        sudo useradd --system --home-dir /var/lib/pullpipe --create-home pullpipe
+#   2. Copy the binary to /usr/local/bin/pullpipe
+#   3. sudo cp deploy/pullpipe-remote@.service /etc/systemd/system/
+#   4. First contact (one-time pairing): replace 12345678 below with a fresh
+#      `pullpipe pair-code` value. The first run persists the X25519 statics
+#      under the StateDirectory, so AFTER the first pairing you can drop the
+#      --pair-code flag entirely — reconnects run KK with no code (RELY-03).
+#   5. sudo systemctl enable --now pullpipe-remote@home.service
+#
+# EDIT before use: RELAY_HOST:9000 below (your pullpipe relay address).
+# XDG_CONFIG_HOME/XDG_STATE_HOME are rebound into the StateDirectory so the
+# key/statics writes AND the SEC-03 audit log work under ProtectHome=read-only
+# (the audit default becomes /var/lib/pullpipe/state/pullpipe/audit.jsonl).
+
+[Unit]
+Description=pullpipe remote agent (%i)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=pullpipe
+Group=pullpipe
+StateDirectory=pullpipe
+Environment=XDG_CONFIG_HOME=/var/lib/pullpipe/config
+Environment=XDG_STATE_HOME=/var/lib/pullpipe/state
+ExecStart=/usr/local/bin/pullpipe remote --connect RELAY_HOST:9000 --pair-code 12345678
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
