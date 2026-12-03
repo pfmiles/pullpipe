@@ -70,5 +70,8 @@ fn plist_exists_with_required_keys() {
     }
     // KeepAlive restart semantics: restart on abnormal exit, not on clean
     // shutdown (restart hardening without a respawn loop on graceful stop).
-    assert!(text.contains("<false/>"), "KeepAlive.SuccessfulExit must be false");
+    assert!(
+        text.contains("<false/>"),
+        "KeepAlive.SuccessfulExit must be false"
+    );
 }
