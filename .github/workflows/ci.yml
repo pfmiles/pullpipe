@@ -119,7 +119,21 @@ jobs:
           target/x86_64-unknown-linux-musl/release/pullpipe --help
       - name: systemd unit verify (template lint, OPS-02/D-05-07)
         if: matrix.artifact == 'musl'
-        run: systemd-analyze verify deploy/pullpipe-remote@.service
+        shell: bash
+        run: |
+          # CI run 47144986555: systemd-analyze fails with "Command
+          # /usr/local/bin/pullpipe is not executable: No such file or
+          # directory" when the ExecStart path does not exist on the runner —
+          # the lint ran against a bare template. Install the JUST-BUILT
+          # artifact at the template's real path first, so the verify also
+          # proves the ship-where-the-unit-points contract. The useradd/
+          # groupadd lines are no-fail insurance for older systemd-analyze
+          # versions that reject unknown User=/Group= (User=pullpipe in the
+          # template); the unit's install header already names this recipe.
+          sudo groupadd -r pullpipe 2>/dev/null || true
+          sudo useradd -r -g pullpipe -s /usr/sbin/nologin pullpipe 2>/dev/null || true
+          sudo install -m 0755 target/x86_64-unknown-linux-musl/release/pullpipe /usr/local/bin/pullpipe
+          systemd-analyze verify deploy/pullpipe-remote@.service
       # ── macOS: native Mach-O daemon ──────────────────────────────────────
       - name: Build the native macOS release binary
         if: matrix.artifact == 'macho'
