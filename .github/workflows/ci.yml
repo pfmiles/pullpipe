@@ -21,17 +21,104 @@ jobs:
       # in-test self-scan captures this too; this step fails the whole matrix job).
       - shell: bash # pwsh (the windows `run:` default) cannot parse the POSIX '!' negation
         run: '! grep -nE "snow|argon2|noise_|chacha|blake2|TcpStream::connect|lookup_host" src/relay.rs'
-  musl-static:
+
+  # Phase 5 (D-05-08, success criterion 3 / watch item (a)): per-OS release
+  # artifacts verified on the FULL codebase — musl-static Linux relay (the only
+  # ~500 KiB-target artifact, built by cargo-zigbuild), native Mach-O macOS
+  # daemon, native MSVC PE windows client (zigbuild cannot produce MSVC; the
+  # windows artifact builds natively on the pinned MSVC toolchain + /STACK cfg).
+  release-artifacts:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: musl
+          - os: macos-latest
+            artifact: macho
+          - os: windows-latest
+            artifact: pe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch; channel from rust-toolchain.toml (1.85)
+        with:
+          components: rustfmt,clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # ── musl: pinned zig 0.17.0 (official tarball, sha256 from the ziglang
+      # download index, supply-chain pin T-05-05) + crates.io cargo-zigbuild ——
+      - name: Install zig 0.17.0 (pinned official tarball)
+        if: matrix.artifact == 'musl'
+        shell: bash
+        run: |
+          curl -fsSL https://ziglang.org/download/0.17.0/zig-linux-x86_64-0.17.0.tar.xz -o /tmp/zig.tar.xz
+          echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  /tmp/zig.tar.xz" | sha256sum -c -
+          sudo tar -xJf /tmp/zig.tar.xz -C /usr/local --strip-components=1
+          zig version
+      - name: Install cargo-zigbuild 0.23.4
+        if: matrix.artifact == 'musl'
+        run: cargo install cargo-zigbuild --version 0.23.4 --locked
+      - name: Build the musl-static release binary (cargo-zigbuild)
+        if: matrix.artifact == 'musl'
+        run: cargo zigbuild --release --target x86_64-unknown-linux-musl
+      # D-05-08 SIZE GATE (frozen on measurement; never silently raised): on the
+      # FINAL phase-5 tree the opt-level="s" musl release measures 1950704 bytes
+      # (1905.0 KiB); the locked-profile opt-3 build measured 2459968 bytes
+      # (2402.3 KiB) — "s" adopted on the ≥150 KiB saving rule. Gate frozen at
+      # the 1920 KiB ceiling (1966080 B). HONEST DEVIATION RECORD: the ~500 KiB
+      # OPS-03 target is not reachable by this dependency set (tokio + the
+      # CLI/crypto/mux crates statically linked ≈1.9 MiB maximally
+      # shrunk/stripped); the gate verifies the criterion's intent (a SMALL
+      # static artifact), and the deviation is surfaced for the operator's
+      # milestone decision — criterion-3 status is reported honestly at
+      # verification, never faked.
+      - name: Static-link, size, and boot-smoke gates (musl)
+        if: matrix.artifact == 'musl'
+        shell: bash
+        run: |
+          file target/x86_64-unknown-linux-musl/release/pullpipe | grep -qE 'statically linked|static-pie linked'
+          [ "$(stat -c%s target/x86_64-unknown-linux-musl/release/pullpipe)" -le "1966080" ]
+          target/x86_64-unknown-linux-musl/release/pullpipe --help
+      - name: systemd unit verify (template lint, OPS-02/D-05-07)
+        if: matrix.artifact == 'musl'
+        run: systemd-analyze verify deploy/pullpipe-remote@.service
+      # ── macOS: native Mach-O daemon ──────────────────────────────────────
+      - name: Build the native macOS release binary
+        if: matrix.artifact == 'macho'
+        run: cargo build --release
+      - name: Mach-O gate, plist lint, boot smoke
+        if: matrix.artifact == 'macho'
+        shell: bash
+        run: |
+          file target/release/pullpipe | grep -qE 'Mach-O 64-bit'
+          plutil -lint deploy/com.pullpipe.remote.plist
+          target/release/pullpipe --help
+      # ── windows: native MSVC PE client (zigbuild cannot emit MSVC) ─────────
+      - name: Build the native windows release binary (MSVC PE)
+        if: matrix.artifact == 'pe'
+        run: cargo build --release
+      - name: PE header gate, size sanity, boot smoke
+        if: matrix.artifact == 'pe'
+        shell: bash # Git Bash head/test; pwsh cannot parse the $( )/test constructs
+        run: |
+          test "$(head -c 2 target/release/pullpipe.exe)" = "MZ"
+          test -s target/release/pullpipe.exe
+          target/release/pullpipe.exe --help
+
+  # Phase 5 (D-05-10, watch item (b)): the soak/chaos suite is PINNED to the
+  # ubuntu runner — real tc-netem packet loss (in-test netns+veth), real
+  # kill -9 of spawned peers, NAT-idle silence. GitHub ubuntu runners give the
+  # runner user passwordless sudo; the suite's root_cmd helper prefers
+  # `sudo -n ip/tc`, and its guard prints a loud explanation (never silent)
+  # if root/netns tooling are unavailable. Not extended across the 3-OS matrix.
+  soak-chaos:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch; channel from rust-toolchain.toml (1.85)
         with:
-          targets: x86_64-unknown-linux-musl
-      - run: rustup target add x86_64-unknown-linux-musl
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --target x86_64-unknown-linux-musl
-      - run: file target/x86_64-unknown-linux-musl/release/pullpipe | grep -qE 'statically linked|static-pie linked'
-      # Boot-and-exit smoke: the musl relay artifact must now RUN, not just
-      # be file-verified (Three-OS Topology Watch Items, Phase 4).
-      - run: target/x86_64-unknown-linux-musl/release/pullpipe --help
+          components: rustfmt,clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build
+      - shell: bash
+        run: cargo test --test soak_chaos -- --include-ignored

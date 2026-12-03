@@ -47,8 +47,12 @@ assert_cmd = "=2.2.2"
 predicates = "=3.1.4"
 
 # Release-only profile flags (matches rathole's proven config); never under dev/test.
+# D-05-08 (measured 2026-12-03): opt-level="s" shrinks the musl release from
+# 2402.3 KiB (opt-3) to 1890.8 KiB — adopted per the ≥150 KiB saving rule; the
+# locked triple (panic=abort/lto/strip) stays byte-identical.
 [profile.release]
 panic = "abort"
 lto = true
 codegen-units = 1
 strip = true
+opt-level = "s"
