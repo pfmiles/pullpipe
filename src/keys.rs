@@ -19,7 +19,7 @@ pub fn keys_dir() -> PathBuf {
         if let Some(appdata) = std::env::var_os("APPDATA") {
             return PathBuf::from(appdata).join("pullpipe").join("keys");
         }
-        return PathBuf::from(".config").join("pullpipe").join("keys");
+        PathBuf::from(".config").join("pullpipe").join("keys")
     }
     #[cfg(not(windows))]
     {
