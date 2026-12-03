@@ -1,0 +1,8 @@
+# Windows CI: the debug (opt-0) build's main-thread startup frames need ~1.1-1.5 MiB
+# of stack (bounded peak, no recursion — see .planning/debug/resolved/
+# windows-main-thread-stack-overflow.md). MSVC's linker default is 1 MiB
+# (/STACK default), causing child processes to abort with 0xC00000FD in
+# `cargo test --all-targets`. macOS/Linux already default to 8 MiB.
+# MSVC-only: GNU targets and other hosts keep their own defaults.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:8388608"]
