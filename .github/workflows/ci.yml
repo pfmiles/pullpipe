@@ -57,9 +57,19 @@ jobs:
         run: |
           # R-05-02: the official index publishes tarballs as zig-<arch>-<os>-…
           # (zig-x86_64-linux-…); the old zig-linux-x86_64-… form 404s.
+          # R-05-06 (CI run 47105750521): the 0.17.0 official tarball's top-level
+          # dir IS zig-x86_64-linux-0.17.0/ with `zig` directly inside it, so
+          # --strip-components=1 lands the binary at /usr/local/zig while the
+          # runner's PATH searches /usr/local/bin (NOT /usr/local) → the step's
+          # `zig version` fails `command not found` (exit 127). Extract WITHOUT
+          # stripping, export the full top dir via $GITHUB_PATH for every
+          # SUBSEQUENT step of this job, and symlink /usr/local/bin/zig as belt
+          # (the in-step `zig version` below validates through that symlink).
           curl -fsSL https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz -o /tmp/zig.tar.xz
           echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  /tmp/zig.tar.xz" | sha256sum -c -
-          sudo tar -xJf /tmp/zig.tar.xz -C /usr/local --strip-components=1
+          sudo tar -xJf /tmp/zig.tar.xz -C /usr/local
+          echo "/usr/local/zig-x86_64-linux-0.17.0" >> "$GITHUB_PATH"
+          sudo ln -sf /usr/local/zig-x86_64-linux-0.17.0/zig /usr/local/bin/zig
           zig version
       - name: Install cargo-zigbuild 0.23.4
         if: matrix.artifact == 'musl'
