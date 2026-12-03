@@ -5,7 +5,6 @@
 //! tc, no spawn-heavy legs, no #[ignore] — this suite runs in the 3-OS matrix
 //! and locally, and MUST stay green everywhere (D-05-13).
 
-use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicU64;
@@ -86,10 +85,7 @@ struct Fixture {
     _handles: Vec<tokio::task::JoinHandle<()>>,
 }
 
-async fn spawn_fixture(
-    echo_addr: SocketAddr,
-    psk: zeroize::Zeroizing<[u8; 32]>,
-) -> Fixture {
+async fn spawn_fixture(echo_addr: SocketAddr, psk: zeroize::Zeroizing<[u8; 32]>) -> Fixture {
     let asked = Arc::new(Mutex::new(Vec::new()));
 
     let l1 = TcpListener::bind("127.0.0.1:0").await.expect("l1 bind");
@@ -209,7 +205,9 @@ async fn tunnel_p50_within_ratio_of_direct_baseline() {
     let fx = spawn_fixture(echo_addr2, psk_copy).await;
     wait_ready(fx.l1_addr).await;
 
-    let mut client = TcpStream::connect(fx.l1_addr).await.expect("tunnel connect");
+    let mut client = TcpStream::connect(fx.l1_addr)
+        .await
+        .expect("tunnel connect");
     for _ in 0..50 {
         round_trip(&mut client).await;
     }
