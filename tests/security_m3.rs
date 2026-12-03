@@ -17,14 +17,18 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
-use pullpipe::hello::{read_control_hello, read_data_hello, write_data_hello, ROLE_LOCAL, ROLE_REMOTE};
+use pullpipe::hello::{
+    ROLE_LOCAL, ROLE_REMOTE, read_control_hello, read_data_hello, write_data_hello,
+};
 use pullpipe::local::{AcceptKind, feeder, session_acceptor};
 
 fn temp_dir(tag: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir()
-        .join(format!("pullpipe-security-m3-{tag}-{}-{n}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "pullpipe-security-m3-{tag}-{}-{n}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).expect("fixture dir");
     dir
 }
@@ -43,9 +47,14 @@ async fn data_hello_version_mismatch_rejected() {
 
         let (mut a, mut b) = duplex(64);
         let target = b"127.0.0.1:9";
-        a.write_all(&[1u8, 0x00, target.len() as u8]).await.expect("head");
+        a.write_all(&[1u8, 0x00, target.len() as u8])
+            .await
+            .expect("head");
         a.write_all(target).await.expect("payload");
-        assert!(read_data_hello(&mut b).await.expect("read").is_some(), "v1 must parse");
+        assert!(
+            read_data_hello(&mut b).await.expect("read").is_some(),
+            "v1 must parse"
+        );
     }
 }
 
@@ -55,7 +64,9 @@ async fn data_hello_version_mismatch_rejected() {
 async fn control_hello_version_mismatch_rejected() {
     for bad_version in [0x00u8, 0x02, 0xFF] {
         let (mut a, mut b) = duplex(16);
-        a.write_all(&[bad_version, ROLE_LOCAL]).await.expect("write");
+        a.write_all(&[bad_version, ROLE_LOCAL])
+            .await
+            .expect("write");
         assert_eq!(
             read_control_hello(&mut b).await.expect("read"),
             None,
@@ -83,7 +94,10 @@ async fn session_stream_resets_on_bad_version() {
     let handle = fx.wait_handle().await;
 
     let mut stream = handle.open_stream().await.expect("stream opens");
-    stream.write_all(&[0x00u8, 0x00, 0x03, b'a', b'b', b'c']).await.expect("bad hello");
+    stream
+        .write_all(&[0x00u8, 0x00, 0x03, b'a', b'b', b'c'])
+        .await
+        .expect("bad hello");
     let mut buf = [0u8; 16];
     match tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buf)).await {
         Ok(Ok(n)) => panic!("a bad-version stream must not deliver bytes (got {n})"),
@@ -104,7 +118,10 @@ async fn session_stream_resets_on_bad_version() {
         .await
         .expect("echo arrives")
         .expect("echo read");
-    assert_eq!(&got, b"after-bad", "the surviving session still forwards flows");
+    assert_eq!(
+        &got, b"after-bad",
+        "the surviving session still forwards flows"
+    );
 }
 
 /// D-05-02/11: a distinctive-PSK direct-mode flow leaks NOTHING into the
@@ -171,12 +188,18 @@ fn audit_and_logs_leak_no_secrets() {
         remote.abort();
 
         // Positive controls.
-        assert!(audit_text.contains("\"event\":\"flow\""), "the flow really recorded");
+        assert!(
+            audit_text.contains("\"event\":\"flow\""),
+            "the flow really recorded"
+        );
         let logs = {
             let buf = captured.lock().unwrap_or_else(|e| e.into_inner());
             String::from_utf8_lossy(&buf).into_owned()
         };
-        assert!(logs.contains("audit log:"), "capture saw the known startup INFO line");
+        assert!(
+            logs.contains("audit log:"),
+            "capture saw the known startup INFO line"
+        );
 
         // Negative controls: no PSK hex, no keyfile name, no marker leakage.
         for sink in [("audit", &audit_text), ("logs", &logs)] {
@@ -197,7 +220,10 @@ fn audit_and_logs_leak_no_secrets() {
 }
 
 fn compact(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace()).take(240).collect()
+    text.chars()
+        .filter(|c| !c.is_whitespace())
+        .take(240)
+        .collect()
 }
 
 /// In-test RELY-01 structural self-scan: the relay subtree stays dumb — zero
@@ -236,7 +262,8 @@ fn no_secret_material_in_logging_call_sites() {
         let mut line_no = 0usize;
         for line in src.lines() {
             line_no += 1;
-            if !(line.contains("tracing::") && (line.contains("{code") || line.contains("{used_code") || line.contains("{psk")))
+            if !(line.contains("tracing::")
+                && (line.contains("{code") || line.contains("{used_code") || line.contains("{psk")))
             {
                 continue;
             }
@@ -267,7 +294,10 @@ impl CaptureGuard {
 struct _Writer(Arc<Mutex<Vec<u8>>>);
 impl std::io::Write for _Writer {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(buf);
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend_from_slice(buf);
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -293,7 +323,9 @@ impl SessionOnlyFixture {
         let echo_port = echo.local_addr().expect("addr").port();
         let _echo = tokio::spawn(async move {
             loop {
-                let Ok((mut sock, _)) = echo.accept().await else { break };
+                let Ok((mut sock, _)) = echo.accept().await else {
+                    break;
+                };
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 4096];
                     loop {
@@ -319,11 +351,13 @@ impl SessionOnlyFixture {
         let l2_addr = l2.local_addr().expect("l2 addr");
 
         let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
-        let (session_tx, session_rx) =
-            mpsc::channel::<Arc<pullpipe::session::SessionHandle>>(1);
-        tokio::spawn(feeder(l2, ready_tx, tokio::sync::mpsc::channel(1).0, move |_| {
-            AcceptKind::Ready
-        }));
+        let (session_tx, session_rx) = mpsc::channel::<Arc<pullpipe::session::SessionHandle>>(1);
+        tokio::spawn(feeder(
+            l2,
+            ready_tx,
+            tokio::sync::mpsc::channel(1).0,
+            move |_| AcceptKind::Ready,
+        ));
 
         let psk = pullpipe::keys::ensure_keyfile(&key_file).expect("psk");
         tokio::spawn(session_acceptor(
@@ -349,7 +383,12 @@ impl SessionOnlyFixture {
             .await;
         });
 
-        Self { echo_port, session_rx, _remote, _echo }
+        Self {
+            echo_port,
+            session_rx,
+            _remote,
+            _echo,
+        }
     }
 
     async fn wait_handle(&mut self) -> Arc<pullpipe::session::SessionHandle> {
@@ -386,7 +425,9 @@ impl FullFlowFixture {
         let echo_addr = echo.local_addr().expect("addr");
         let echo_handle = tokio::spawn(async move {
             loop {
-                let Ok((mut sock, _)) = echo.accept().await else { break };
+                let Ok((mut sock, _)) = echo.accept().await else {
+                    break;
+                };
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 4096];
                     loop {
@@ -410,11 +451,15 @@ impl FullFlowFixture {
         let l2_addr = l2.local_addr().expect("l2 addr");
 
         let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
-        let (session_tx, session_rx) =
-            mpsc::channel::<Arc<pullpipe::session::SessionHandle>>(1);
+        let (session_tx, session_rx) = mpsc::channel::<Arc<pullpipe::session::SessionHandle>>(1);
         let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
         let client_tx2 = client_tx.clone();
-        let feed_l1 = tokio::spawn(feeder(l1, ready_tx.clone(), client_tx, pullpipe::local::classify));
+        let feed_l1 = tokio::spawn(feeder(
+            l1,
+            ready_tx.clone(),
+            client_tx,
+            pullpipe::local::classify,
+        ));
         let feed_l2 = tokio::spawn(feeder(l2, ready_tx, client_tx2, move |_| AcceptKind::Ready));
         let psk = pullpipe::keys::ensure_keyfile(key_file).expect("psk");
         let acceptor = tokio::spawn(session_acceptor(
