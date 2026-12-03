@@ -73,7 +73,22 @@ jobs:
           zig version
       - name: Install cargo-zigbuild 0.23.4
         if: matrix.artifact == 'musl'
-        run: cargo install cargo-zigbuild --version 0.23.4 --locked
+        shell: bash
+        run: |
+          # R-05-06 (CI run 47109947588): cargo-zigbuild 0.23.4 declares MSRV
+          # 1.88 and genuinely uses let-chains in expression position
+          # (rust-lang/rust#53667) — E0658 under the project's LOCKED 1.85
+          # toolchain (rust-toolchain.toml + SHA-pinned dtolnay action), and
+          # --ignore-rust-version cannot change that (the 0.23.4 build fails
+          # with it identically). Keep the locked 0.23.4 + zig 0.17.0 pair
+          # (RESEARCH phase-1 lock) intact: install a VERSION-PINNED rustup
+          # toolchain for THIS STEP ONLY (same trust domain — rustup toolchain
+          # tarballs are exactly what the dtolnay action installed on every
+          # prior green run) and build cargo-zigbuild from crates.io under it.
+          # The downstream `cargo zigbuild` steps still run on the pinned
+          # 1.85: the rustup cargo shim resolves through rust-toolchain.toml.
+          rustup toolchain install 1.88.0 --profile minimal
+          cargo +1.88.0 install cargo-zigbuild --version 0.23.4 --locked
       - name: Build the musl-static release binary (cargo-zigbuild)
         if: matrix.artifact == 'musl'
         run: cargo zigbuild --release --target x86_64-unknown-linux-musl
