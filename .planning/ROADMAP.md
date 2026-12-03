@@ -16,7 +16,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 2: Direct Mode (M0)** - Transparent local→remote forwarding with T1 half-close, T2 FIN/RST, T3 NODELAY, T5 remote resolution (completed 2026-12-01)
 - [x] **Phase 3: Multiplexing & Concurrency (M1)** - yamux control+data streams, T4 window flow control, heartbeat/keepalive (completed 2026-12-02)
 - [x] **Phase 4: Relay + Pairing + Crypto + Reconnect (M2)** - Keyless relay, XXpsk0/KK encryption, one-time-code pairing, T6 reconnect (completed 2026-12-02)
-- [ ] **Phase 5: Polish (M3)** - Remote JSONL audit log, service unit templates, static release binaries, regression + chaos net
+- [x] **Phase 5: Polish (M3)** - Remote JSONL audit log, service unit templates, static release binaries, regression + chaos net (completed 2026-12-03)
 
 ## Phase Details
 
@@ -122,7 +122,7 @@ Plans:
   4. the latency regression + soak/chaos suite passes (kill -9 peer, packet loss, NAT idle) with T1–T6 semantics still holding.
   5. the security review passes: protocol downgrade/rollback rejected, keyless-relay build check, pairing brute-force throttling effective, no secrets in logs or audit records.
 
-**Plans**: 5/5 plans executed
+**Plans**: 5/5 plans complete
 - [x] 05-01-PLAN.md
 - [x] 05-02-PLAN.md
 - [x] 05-03-PLAN.md
@@ -153,4 +153,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 | 2. Direct Mode (M0) | 3/3 | Complete    | 2026-12-01 |
 | 3. Multiplexing & Concurrency (M1) | 3/3 | Complete    | 2026-12-02 |
 | 4. Relay + Pairing + Crypto + Reconnect (M2) | 5/5 | Complete    | 2026-12-02 |
-| 5. Polish (M3) | 5/5 | In Progress | - |
+| 5. Polish (M3) | 5/5 | Complete    | 2026-12-03 |
