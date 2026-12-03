@@ -5,6 +5,9 @@ area: general
 severity: minor
 files:
   - deploy/ (future v1.x service template home)
+audit_acknowledged:
+  milestone: v0.1.0
+  at: 2026-12-04
 ---
 
 ## Problem
