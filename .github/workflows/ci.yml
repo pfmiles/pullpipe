@@ -91,7 +91,14 @@ jobs:
           cargo +1.88.0 install cargo-zigbuild --version 0.23.4 --locked
       - name: Build the musl-static release binary (cargo-zigbuild)
         if: matrix.artifact == 'musl'
-        run: cargo zigbuild --release --target x86_64-unknown-linux-musl
+        shell: bash
+        run: |
+          # CI run 47140734586: on the pinned stable 1.85 toolchain cargo-zigbuild
+          # compiles against the host sysroot — the rustup musl target must be
+          # installed first (E0463 "can't find crate for `core`" otherwise;
+          # this step existed in the pre-R-05-01 musl-static job as well).
+          rustup target add x86_64-unknown-linux-musl
+          cargo zigbuild --release --target x86_64-unknown-linux-musl
       # D-05-08 SIZE GATE (frozen on measurement; never silently raised): on the
       # FINAL phase-5 tree the opt-level="s" musl release measures 1950704 bytes
       # (1905.0 KiB); the locked-profile opt-3 build measured 2459968 bytes
