@@ -415,6 +415,29 @@ mod relay_m2 {
         serve.abort();
     }
 
+    /// D-05-11 brute-force effectiveness: 13 rapid WRONG-code pairing attempts
+    /// from one peer all answer with the canonical rejection frame — the
+    /// shared expectation below asserts the EXACT 1-byte 0x00 frame with
+    /// nothing after it on every arm (pending cap, conn cap, and TTL expiry),
+    /// so byte-identity across the whole attack sequence is machine-proven:
+    /// the throttle bites and no attempt yields an oracle.
+    #[tokio::test]
+    async fn brute_force_wrong_codes_identical_rejection() {
+        // Short TTL so every unmatched brute-force attempt is answered within
+        // the fixture window; tight caps so the throttle bites mid-sequence.
+        let (serve, port) = spawn_serve_relay(abuse_cfg(2_000, 4, 10, 30));
+        let hash = relay_hash_of(CODE); // a code NOBODY registered
+        for attempt in 0..13 {
+            let name = format!("brute force attempt {attempt}");
+            let mut sock = connect_retry(port, &name).await;
+            write_pairing_hello(&mut sock, HelloRole::Remote, &hash)
+                .await
+                .expect("hello write");
+            expect_rejection(sock, name.as_str()).await;
+        }
+        serve.abort();
+    }
+
     // ── 04-04 first-contact fixtures ────────────────────────────────────────
 
     /// Bind an in-process echo listener (direct_m0 donor shape): reads bytes
