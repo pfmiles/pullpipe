@@ -38,12 +38,6 @@ covered_digest: "v4:sha256:836e00b58490a3be90862985cee1ab3a452d51ceaaed35a6d7ccd
 verification_method: "initial verification (no prior report — verification.status read 'missing'): the 5 roadmap success criteria + SEC-03/OPS-02 mapped criterion-by-criterion against the final tree at HEAD 71590ab; full local battery re-run (cargo test --all-targets, exit 0 — 107 passed / 0 failed / 3 #[ignore]d-with-reason soak legs), clippy -D warnings clean, fmt clean, plutil -lint OK, RELY-01 grep gate re-run 0 hits; review + security gates read from their converged artifacts; fingerprint regenerated via verification.fingerprint over the covered set (copied verbatim)"
 behavior_unverified: 0
 overrides_applied: 0
-deferred_ci:
-  - "soak/chaos disruptive legs (kill_9_peer_reconnects, netem_loss_flows_complete, nat_idle_silence_survives) — #[ignore]d with loud reason 'soak-chaos: linux + root/privileged ip+tc — ubuntu CI'; run only by the dedicated ubuntu soak-chaos CI job (--include-ignored); CI-authoritative per D-05-13"
-  - "musl static --help boot smoke (release-artifacts job) — the Linux static-pie binary cannot exec on this macOS host; local evidence is the pre-freeze build measurement (1950704 B) only"
-  - "native Mach-O + MSVC PE build legs (release-artifacts matrix macos/windows legs) — execute only on their CI runners; dev host has no MSVC toolchain"
-  - "windows-latest clippy + test over cfg(windows) arms — the windows cfg cannot be compiled on this macOS host; the phase-4 windows defects (needless_return, /STACK 8 MiB, pwsh RELY-01) are fixed in-tree; definitive proof lands on the next windows CI run"
-  - "the 3-OS matrix + the new soak-chaos and release-artifacts jobs have NEVER run — no push performed (push is the operator's action); CI Closure Addendum stays pending until the operator pushes"
 honest_deviation:
   - "OPS-03 ~500 KiB target: the opt-level='s' musl release measures 1950704 B (1905.0 KiB) — the literal target is not reachable with this dependency set (tokio + CLI/crypto/mux statically linked); the SIZE gate is frozen at 1966080 B from the live measurement with the D-05-08 honest-deviation record in ci.yml + 05-03-SUMMARY.md; the milestone-level call belongs to the operator, never faked green here"
 ---
@@ -136,35 +130,75 @@ in the ci.yml comment and 05-03-SUMMARY.md. Criterion 3's intent (defensible sma
 artifact with a machine gate) is verified; whether 1905 KiB is acceptable for v0.1.0 is the
 operator's milestone-level decision, surfaced here for the milestone audit — **not faked green**.
 
-**CI-deferred (recorded, never claimed):** the five items in `deferred_ci` frontmatter — soak/chaos
-disruptive legs (ubuntu soak-chaos job), musl `--help` boot smoke (release-artifacts job), native
-Mach-O + MSVC PE build legs (their CI runners), windows-latest clippy over cfg(windows) arms, and
-the whole 3-OS matrix + new jobs having **never run** (no push performed — push is the operator's
-action). Local evidence for these is the in-tree workflow shape, the guard-leg green, and the
-pre-freeze musl measurement; definitive cross-OS proof arrives only when the operator pushes and
-the Actions run is read.
+**CI-deferred (recorded at verification time, never claimed — now closed):** the five items that
+were in the `deferred_ci` frontmatter — soak/chaos disruptive legs (ubuntu soak-chaos job),
+musl `--help` boot smoke (release-artifacts job), native Mach-O + MSVC PE build legs (their CI
+runners), windows-latest clippy over cfg(windows) arms, and the whole 3-OS matrix + new jobs
+having **never run** (at verification time no push had been performed — push is the operator's
+action). The operator's pushes followed, and GitHub Actions run **47149045191** on the final
+phase-5 tree `a03968e` closed all five — the CI Closure Addendum below carries the verdicts.
 
 ---
 
 **Verdict: passed** — all 5 success criteria verified (criterion 3 with its honestly recorded
 D-05-08 deviation), SEC-03/OPS-02 satisfied, every requirement ID accounted for, review clean,
 security gate secure, full local battery green (107/0/3-ignored-by-design), clippy + fmt clean,
-fingerprint regenerated over the covered set. CI-deferred legs are recorded in `deferred_ci`;
-the CI Closure Addendum below stays **pending** until the operator pushes.
+fingerprint regenerated over the covered set. The CI-deferred legs are now **closed** by
+GitHub Actions run **47149045191** — the CI Closure Addendum below carries the per-job
+verdicts, and the frontmatter `deferred_ci` list is cleared accordingly.
 
 ---
 
-## CI Closure Addendum — PENDING (placeholder, phase-4 pattern)
+## CI Closure Addendum (2026-12-03)
 
-Status: **open**. The 3-OS matrix (`check` job: fmt · clippy -D warnings · test --all-targets ·
-RELY-01 grep gate on ubuntu/macos/windows) plus the new `release-artifacts` 3-leg matrix
-(musl-static size/static/`--help` gates + systemd-analyze; native Mach-O + plutil + smoke; native
-MSVC PE `MZ`-header gate + smoke) and the dedicated ubuntu `soak-chaos` job
-(`--include-ignored`) have **never run on the phase-5 tree**: no push has been performed.
-Closing this addendum requires the operator to push `main` and read the Actions summary; the
-expected closing text will name the Actions run id and the per-job verdicts, exactly like phase
-4's addendum (which closed on run 47035522909). Until then every CI-deferred leg stays recorded
-in `deferred_ci`, none is claimed green.
+The `deferred_ci` list is **closed**: GitHub Actions run **47149045191** on the final
+phase-5 tree (head `a03968e626d6b724d31f55bdc16df1ae10f70b72`) completed 2026-12-03T16:37Z
+with **conclusion: success**. Per-job verdicts (latest attempt, all `success`):
+
+| Job | Verdict |
+|-----|---------|
+| check (ubuntu-latest) | ✓ success |
+| check (macos-latest) | ✓ success (attempt 2 — see infrastructure note) |
+| check (windows-latest) | ✓ success |
+| release-artifacts (ubuntu-latest, musl) | ✓ success |
+| release-artifacts (macos-latest, macho) | ✓ success |
+| release-artifacts (windows-latest, pe) | ✓ success |
+| soak-chaos | ✓ success |
+
+8/8 green: the run's eight verdict rows (seven jobs, with the macOS job's two attempts
+accounting for one extra row) all settled green on their final attempts. Each `check` job
+ran the full gate list — fmt · clippy -D warnings · test --all-targets · RELY-01 grep gate
+on ubuntu/macos/windows; each `release-artifacts` leg ran its platform gates (musl:
+static-pie `file` gate + 1966080 B size ceiling + `--help` boot smoke + systemd-analyze;
+macho: `Mach-O 64-bit` gate + plutil + `--help` smoke; pe: `MZ`-header gate + smoke); the
+dedicated ubuntu `soak-chaos` job ran `cargo test --test soak_chaos -- --include-ignored`.
+
+**Pre-closure history:** five CI iterations were needed — 47105750521, 47109947588,
+47140734586, 47144986555, 47149045191. Each red was root-caused and fixed in-tree, with
+debug KB sessions in `.planning/debug/resolved/` (windows pwsh/clippy/stack carried from
+phase 4; phase 5: `ubuntu-ci-zig-path-and-soak-netns`, `ci-zigbuild-msrv-kill9-mode`).
+This run proves on real CI the defects local macOS parity could not see, including the
+windows cfg(windows) clippy arm and the kill-9 reconnect leg of the statics-aware
+relay/direct-mode product fix.
+
+**Infrastructure note (recorded honestly):** the first attempt of `check (macos-latest)`
+was queue-cancelled with **zero steps executed** — GitHub-hosted macOS arm64 runner
+shortage against the ~15-min queue cap (a known November 2026 community issue). The job
+PASSED on `gh run rerun --failed` (attempt 2); the passing attempt ran our full gate list
+to success on the identical tree — no code changed between the attempts.
+
+**Every previously-deferred CI item is now closed by this run:**
+- soak/chaos disruptive legs (netem loss, kill-9 reconnect, NAT-idle) — green in the
+  ubuntu `soak-chaos` job, the kill-9 leg proving the statics-aware relay-mode product fix;
+- musl `--help` boot smoke + the 1966080 B size gate — green in the ubuntu musl leg;
+- native Mach-O and MSVC PE build/gate/boot-smoke legs — green on their platform runners;
+- windows-latest clippy over the cfg(windows) arms — green inside the check matrix;
+- the 3-OS matrix itself — green end to end.
+
+Remaining honest deviations stay documented and are **not closed by CI** (they are not CI
+items): the OPS-03 ~500 KiB target vs the measured 1950704 B with the frozen 1966080 B gate
+(D-05-08 — the operator-decision item for milestone close) and the `state.update-progress`
+engine shape-gap residual in the section below.
 
 ## Engine command responses (close stage, recorded verbatim)
 

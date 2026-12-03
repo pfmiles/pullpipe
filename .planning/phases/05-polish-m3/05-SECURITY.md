@@ -84,6 +84,9 @@ earlier session.
 - Spawn-heavy assert_cmd suites on this dev host may be SIGKILLed by the host security
   agent — the 3-OS GitHub Actions matrix is the authoritative runner per the standing
   local-red/CI-green contract.
+- **CI closure (2026-12-03):** the three CI-authoritative rows above are now closed —
+  GitHub Actions run **47149045191** green end to end (see the CI Closure Addendum in
+  05-VERIFICATION.md).
 
 ## Gate verdict
 
