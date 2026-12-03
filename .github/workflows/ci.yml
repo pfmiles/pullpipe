@@ -19,7 +19,8 @@ jobs:
       # RELY-01 machine gate: the relay subtree must stay dumb — no crypto crate
       # symbol and no outbound-dial primitive may ever enter src/relay.rs (the
       # in-test self-scan captures this too; this step fails the whole matrix job).
-      - run: '! grep -nE "snow|argon2|noise_|chacha|blake2|TcpStream::connect|lookup_host" src/relay.rs'
+      - shell: bash # pwsh (the windows `run:` default) cannot parse the POSIX '!' negation
+        run: '! grep -nE "snow|argon2|noise_|chacha|blake2|TcpStream::connect|lookup_host" src/relay.rs'
   musl-static:
     runs-on: ubuntu-latest
     steps:
