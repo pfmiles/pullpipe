@@ -8,7 +8,6 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,8 +20,9 @@ use pullpipe::keys::ensure_keyfile;
 use pullpipe::local::{AcceptKind, feeder, serve, session_acceptor};
 
 /// Serializes process-wide env mutation (XDG_STATE_HOME) across the parallel
-/// tests of this binary — the same discipline as the keys.rs precedence leg.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+/// tests of this binary — tokio-flavored because the guard spans awaits
+/// (clippy await_holding_lock).
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn temp_dir(tag: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -82,7 +82,8 @@ async fn spawn_fixture() -> Fixture {
     let l2_addr = l2.local_addr().expect("l2 addr");
 
     let (ready_tx, ready_rx) = mpsc::channel::<TcpStream>(1);
-    let (session_tx, session_rx) = mpsc::channel::<std::sync::Arc<pullpipe::session::SessionHandle>>(1);
+    let (session_tx, session_rx) =
+        mpsc::channel::<std::sync::Arc<pullpipe::session::SessionHandle>>(1);
     let (client_tx, client_rx) = mpsc::channel::<(TcpStream, SocketAddr)>(1);
 
     let dial_landed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -185,7 +186,6 @@ async fn wait_for_lines(path: &std::path::Path, want: usize) -> Vec<String> {
     }
 }
 
-
 /// A multi-thread runtime with an explicit 8 MiB worker stack: `remote::run`
 /// registers the ctrl_c arm (signal driver needs multi-thread) and the debug
 /// (opt-0) production startup chain needs the same stack budget as the main
@@ -206,68 +206,68 @@ fn build_rt() -> tokio::runtime::Runtime {
 fn flow_writes_audit_record() {
     let rt = build_rt();
     rt.block_on(async {
-    let dir = temp_dir("record");
-    let audit_path = dir.join("audit.jsonl");
-    let fx = spawn_fixture().await;
+        let dir = temp_dir("record");
+        let audit_path = dir.join("audit.jsonl");
+        let fx = spawn_fixture().await;
 
-    let remote = tokio::spawn(pullpipe::remote::run(remote_args(
-        fx.l2_addr,
-        fx.key_file.clone(),
-        false,
-        Some(audit_path.clone()),
-    )));
+        let remote = tokio::spawn(pullpipe::remote::run(remote_args(
+            fx.l2_addr,
+            fx.key_file.clone(),
+            false,
+            Some(audit_path.clone()),
+        )));
 
-    one_flow(fx.l1_addr, b"audit-m3-payload-123").await;
-    let lines = wait_for_lines(&audit_path, 1).await;
-    assert_eq!(lines.len(), 1, "exactly one record per completed flow");
+        one_flow(fx.l1_addr, b"audit-m3-payload-123").await;
+        let lines = wait_for_lines(&audit_path, 1).await;
+        assert_eq!(lines.len(), 1, "exactly one record per completed flow");
 
-    let value: serde_json::Value =
-        serde_json::from_str(&lines[0]).expect("record parses as JSON");
-    let obj = value.as_object().expect("object");
-    let mut keys: Vec<String> = obj.keys().cloned().collect();
-    keys.sort();
-    assert_eq!(
-        keys,
-        [
-            "bytes_down",
-            "bytes_up",
-            "close_reason",
-            "duration_ms",
-            "event",
-            "source",
-            "target",
-            "ts"
-        ],
-        "D-05-02 fixed schema — no secret field can exist"
-    );
-    assert_eq!(obj["event"], "flow");
-    assert!(
-        obj["bytes_up"].as_u64().unwrap_or(0) >= 20,
-        "real upward traffic recorded"
-    );
-    assert!(
-        obj["close_reason"]
-            .as_str()
-            .unwrap_or("")
-            .contains("Graceful"),
-        "graceful close reason recorded, got {:?}",
-        obj["close_reason"]
-    );
-    assert!(
-        obj["ts"].as_str().unwrap_or("").contains('T'),
-        "RFC3339 timestamp present: {}",
-        obj["ts"]
-    );
-    assert!(
-        !obj["source"].as_str().unwrap_or("").is_empty(),
-        "source (tunnel peer) recorded: {:?}",
-        obj["source"]
-    );
+        let value: serde_json::Value =
+            serde_json::from_str(&lines[0]).expect("record parses as JSON");
+        let obj = value.as_object().expect("object");
+        let mut keys: Vec<String> = obj.keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "bytes_down",
+                "bytes_up",
+                "close_reason",
+                "duration_ms",
+                "event",
+                "source",
+                "target",
+                "ts"
+            ],
+            "D-05-02 fixed schema — no secret field can exist"
+        );
+        assert_eq!(obj["event"], "flow");
+        assert!(
+            obj["bytes_up"].as_u64().unwrap_or(0) >= 20,
+            "real upward traffic recorded"
+        );
+        assert!(
+            obj["close_reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Graceful"),
+            "graceful close reason recorded, got {:?}",
+            obj["close_reason"]
+        );
+        assert!(
+            obj["ts"].as_str().unwrap_or("").contains('T'),
+            "RFC3339 timestamp present: {}",
+            obj["ts"]
+        );
+        assert!(
+            !obj["source"].as_str().unwrap_or("").is_empty(),
+            "source (tunnel peer) recorded: {:?}",
+            obj["source"]
+        );
 
-    remote.abort();
-    for h in fx._handles {
-        h.abort();
-    }
+        remote.abort();
+        for h in fx._handles {
+            h.abort();
+        }
     });
 }
 
@@ -277,34 +277,34 @@ fn flow_writes_audit_record() {
 fn default_state_dir_path_used_when_flag_absent() {
     let rt = build_rt();
     rt.block_on(async {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let state = temp_dir("state");
-    let saved = std::env::var_os("XDG_STATE_HOME");
-    unsafe { std::env::set_var("XDG_STATE_HOME", &state) };
+        let _guard = ENV_LOCK.lock().await;
+        let state = temp_dir("state");
+        let saved = std::env::var_os("XDG_STATE_HOME");
+        unsafe { std::env::set_var("XDG_STATE_HOME", &state) };
 
-    let fx = spawn_fixture().await;
-    let remote = tokio::spawn(pullpipe::remote::run(remote_args(
-        fx.l2_addr,
-        fx.key_file.clone(),
-        false,
-        None,
-    )));
+        let fx = spawn_fixture().await;
+        let remote = tokio::spawn(pullpipe::remote::run(remote_args(
+            fx.l2_addr,
+            fx.key_file.clone(),
+            false,
+            None,
+        )));
 
-    one_flow(fx.l1_addr, b"state-dir-path").await;
-    let audit_path = state.join("pullpipe/audit.jsonl");
-    let lines = wait_for_lines(&audit_path, 1).await;
-    assert_eq!(lines.len(), 1, "default-path record exists");
+        one_flow(fx.l1_addr, b"state-dir-path").await;
+        let audit_path = state.join("pullpipe/audit.jsonl");
+        let lines = wait_for_lines(&audit_path, 1).await;
+        assert_eq!(lines.len(), 1, "default-path record exists");
 
-    remote.abort();
-    for h in fx._handles {
-        h.abort();
-    }
-    unsafe {
-        match saved {
-            Some(v) => std::env::set_var("XDG_STATE_HOME", v),
-            None => std::env::remove_var("XDG_STATE_HOME"),
+        remote.abort();
+        for h in fx._handles {
+            h.abort();
         }
-    }
+        unsafe {
+            match saved {
+                Some(v) => std::env::set_var("XDG_STATE_HOME", v),
+                None => std::env::remove_var("XDG_STATE_HOME"),
+            }
+        }
     });
 }
 
@@ -314,37 +314,37 @@ fn default_state_dir_path_used_when_flag_absent() {
 fn no_audit_writes_nothing() {
     let rt = build_rt();
     rt.block_on(async {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let state = temp_dir("noaudit");
-    let saved = std::env::var_os("XDG_STATE_HOME");
-    unsafe { std::env::set_var("XDG_STATE_HOME", &state) };
+        let _guard = ENV_LOCK.lock().await;
+        let state = temp_dir("noaudit");
+        let saved = std::env::var_os("XDG_STATE_HOME");
+        unsafe { std::env::set_var("XDG_STATE_HOME", &state) };
 
-    let fx = spawn_fixture().await;
-    let remote = tokio::spawn(pullpipe::remote::run(remote_args(
-        fx.l2_addr,
-        fx.key_file.clone(),
-        true, // no_audit
-        None,
-    )));
+        let fx = spawn_fixture().await;
+        let remote = tokio::spawn(pullpipe::remote::run(remote_args(
+            fx.l2_addr,
+            fx.key_file.clone(),
+            true, // no_audit
+            None,
+        )));
 
-    one_flow(fx.l1_addr, b"no-audit-hop").await;
-    // Grace window: no writer is ever opened, so the file must never appear.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(
-        !state.join("pullpipe/audit.jsonl").exists(),
-        "--no-audit must not create the default audit file"
-    );
+        one_flow(fx.l1_addr, b"no-audit-hop").await;
+        // Grace window: no writer is ever opened, so the file must never appear.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            !state.join("pullpipe/audit.jsonl").exists(),
+            "--no-audit must not create the default audit file"
+        );
 
-    remote.abort();
-    for h in fx._handles {
-        h.abort();
-    }
-    unsafe {
-        match saved {
-            Some(v) => std::env::set_var("XDG_STATE_HOME", v),
-            None => std::env::remove_var("XDG_STATE_HOME"),
+        remote.abort();
+        for h in fx._handles {
+            h.abort();
         }
-    }
+        unsafe {
+            match saved {
+                Some(v) => std::env::set_var("XDG_STATE_HOME", v),
+                None => std::env::remove_var("XDG_STATE_HOME"),
+            }
+        }
     });
 }
 

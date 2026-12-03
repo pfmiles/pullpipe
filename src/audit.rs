@@ -70,8 +70,7 @@ impl AuditWriter {
     /// Serialize one record as one JSON line, append, and flush — a crashed
     /// process loses at most the record it was writing (D-05-03).
     pub fn record(&self, entry: &AuditEntry) -> std::io::Result<()> {
-        let mut line =
-            serde_json::to_string(entry).map_err(std::io::Error::other)?;
+        let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
         line.push('\n');
         let mut file = self
             .file
@@ -198,7 +197,9 @@ mod tests {
     #[test]
     fn audit_state_dir_precedence() {
         static LOCK: Mutex<()> = Mutex::new(());
-        let _guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let saved_xdg = std::env::var_os("XDG_STATE_HOME");
         let saved_home = std::env::var_os("HOME");
@@ -258,7 +259,10 @@ mod tests {
             duration_ms: 3,
         };
         writer.record(&base).expect("record 1");
-        let second = AuditEntry { target: "t2".to_string(), ..base.clone() };
+        let second = AuditEntry {
+            target: "t2".to_string(),
+            ..base.clone()
+        };
         writer.record(&second).expect("record 2");
         std::mem::drop(writer);
         let text = std::fs::read_to_string(&path).expect("reads back");

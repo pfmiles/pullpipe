@@ -102,6 +102,10 @@ pub async fn redial_loop<R: TargetResolver>(
 /// (control hello first, D-09), then serve every inbound data stream until
 /// the session dies. Session death is NOT an error: one INFO line and the
 /// fixed-rhythm redial (D-02/D-05, no backoff, no jitter).
+// The parameter count is the plan-mandated seam shape (dial inputs + envelope
+// identity + persistence gate + the SEC-03 audit writer); a parameter-object
+// refactor would churn the two fixture-visible loop signatures for no gain.
+#[allow(clippy::too_many_arguments)]
 async fn establish_and_serve<R: TargetResolver>(
     local: &TargetAddr,
     dial_timeout: Option<Duration>,
@@ -443,10 +447,7 @@ pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
             .clone()
             .unwrap_or_else(crate::audit::default_audit_file);
         let writer = crate::audit::AuditWriter::open(&path).map_err(|e| {
-            ConfigError::Runtime(format!(
-                "cannot open audit log {}: {e}",
-                path.display()
-            ))
+            ConfigError::Runtime(format!("cannot open audit log {}: {e}", path.display()))
         })?;
         tracing::info!("audit log: {}", writer.path().display());
         Some(Arc::new(writer))
