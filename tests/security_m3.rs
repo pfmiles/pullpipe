@@ -99,9 +99,22 @@ async fn session_stream_resets_on_bad_version() {
         .await
         .expect("bad hello");
     let mut buf = [0u8; 16];
-    match tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buf)).await {
+    // R-05-04: the reset observable is TERMINAL, not a tolerated timeout —
+    // the remote drops the bad stream without `poll_close` (setup_flow bails
+    // → yamux RST), and the session adapter's T2 triage surfaces a peer RST
+    // as Err(ConnectionReset): never data, never a graceful EOF. A bare
+    // timeout means the stream HUNG, which is not a RESET → fail loudly.
+    let outcome = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buf)).await;
+    match outcome {
         Ok(Ok(n)) => panic!("a bad-version stream must not deliver bytes (got {n})"),
-        _ => {} // EOF/RST/timeout without data = the reset observable
+        Ok(Err(e)) => assert_eq!(
+            e.kind(),
+            std::io::ErrorKind::ConnectionReset,
+            "a bad-version stream must surface a reset-class error (T2 triage), got: {e}"
+        ),
+        Err(_elapsed) => {
+            panic!("no reset observable within 10 s — the stream hung; a hang is not a RST")
+        }
     }
 
     assert!(handle.is_alive(), "the session must survive the bad stream");

@@ -33,8 +33,10 @@ mod relay_m2 {
     const CODE_B: &str = "8765-4321";
     const CODE_A: &str = "1111-2222";
 
-    /// The one shared rejection expectation: exactly the 1-byte failure frame,
-    /// then EOF — every pairing failure arm answers identically (RELY-02).
+    /// The one shared rejection expectation: EXACTLY the 1-byte failure frame
+    /// (`0x00`), then EOF — every pairing failure arm answers identically
+    /// (RELY-02). EOF-without-frame fails loudly: the relay's single `reject`
+    /// routine writes the frame BEFORE it closes, on every arm.
     async fn expect_rejection(mut sock: TcpStream, name: &str) {
         let mut byte = [0u8; 1];
         let got = tokio::time::timeout(Duration::from_secs(10), sock.read(&mut byte))
@@ -45,7 +47,9 @@ mod relay_m2 {
                 byte[0], 0x00,
                 "{name}: rejection frame must be the single 0x00 byte"
             ),
-            Ok(0) => { /* EOF without frame is a closed-without-data arm */ }
+            Ok(0) => panic!(
+                "{name}: EOF without the rejection frame — every arm must write the uniform 0x00 byte first"
+            ),
             Ok(n) => panic!("{name}: unexpected {n} bytes of rejection feedback"),
             Err(e) => panic!("{name}: rejection read failed: {e}"),
         }
