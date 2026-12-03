@@ -76,6 +76,55 @@ mod cli_surface {
     }
 
     #[test]
+    fn audit_flags_locked() {
+        // (a) D-05-12: remote --help lists both audit flags with the path hint.
+        pullpipe()
+            .arg("remote")
+            .arg("--help")
+            .assert()
+            .success()
+            .stdout(
+                predicate::str::contains("--audit-file <PATH>")
+                    .and(predicate::str::contains("--no-audit"))
+                    .and(predicate::str::contains("audit.jsonl")),
+            );
+
+        // (b) D-05-12: --audit-file and --no-audit are mutually exclusive —
+        // exit 2, stderr names both flags (clap conflicts_with contract).
+        pullpipe()
+            .args([
+                "remote",
+                "--connect",
+                "127.0.0.1:9000",
+                "--no-encrypt",
+                "--audit-file",
+                "/tmp/pullpipe-audit-surface.jsonl",
+                "--no-audit",
+            ])
+            .assert()
+            .failure()
+            .code(2)
+            .stderr(
+                predicate::str::contains("--no-audit")
+                    .and(predicate::str::contains("--audit-file")),
+            );
+
+        // (c) D-05-12: --audit-file alone parses past arg validation — the
+        // accepted-args observable the suite uses (help still exits 0).
+        pullpipe()
+            .args([
+                "remote",
+                "--connect",
+                "127.0.0.1:9000",
+                "--audit-file",
+                "/tmp/pullpipe-audit-surface.jsonl",
+            ])
+            .arg("--help")
+            .assert()
+            .success();
+    }
+
+    #[test]
     fn usage_errors() {
         // (a) unknown subcommand → exit 2
         pullpipe()
