@@ -26,7 +26,7 @@
     {
       "number": "5",
       "name": "Polish (M3)",
-      "status": "pending"
+      "status": "in_progress"
     }
   ],
   "next": {
@@ -34,5 +34,5 @@
     "label": "Resume work",
     "reason": "Work is paused — pick up where you left off"
   },
-  "updated_at": "2026-12-03T06:20:44.621Z"
+  "updated_at": "2026-12-03T07:26:17.094Z"
 }

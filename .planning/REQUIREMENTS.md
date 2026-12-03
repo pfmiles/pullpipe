@@ -44,7 +44,7 @@ Requirements for initial release. Each maps to roadmap phases.
 ### OPS — 运维
 
 - [x] **OPS-01**: 单二进制三角色 CLI(local / remote / relay 由参数切换),提供 --help 与参数校验
-- [ ] **OPS-02**: systemd/launchd 服务单元模板,支持非特权运行
+- [x] **OPS-02**: systemd/launchd 服务单元模板,支持非特权运行
 - [x] **OPS-03**: 静态 musl 单二进制构建(约 500 KiB 目标):panic=abort、lto、strip 的 release profile
 
 ## v2 Requirements
@@ -96,7 +96,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SEC-02 | Phase 1 | Complete |
 | SEC-03 | Phase 5 | Pending |
 | OPS-01 | Phase 1 | Complete |
-| OPS-02 | Phase 5 | Pending |
+| OPS-02 | Phase 5 | Complete |
 | OPS-03 | Phase 1 | Complete |
 
 **Coverage:**

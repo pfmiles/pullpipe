@@ -122,7 +122,12 @@ Plans:
   4. the latency regression + soak/chaos suite passes (kill -9 peer, packet loss, NAT idle) with T1–T6 semantics still holding.
   5. the security review passes: protocol downgrade/rollback rejected, keyless-relay build check, pairing brute-force throttling effective, no secrets in logs or audit records.
 
-**Plans**: TBD
+**Plans**: 2/5 plans executed
+- [x] 05-01-PLAN.md
+- [x] 05-02-PLAN.md
+- [ ] 05-03-PLAN.md
+- [ ] 05-04-PLAN.md
+- [ ] 05-05-PLAN.md
 
 ## Three-OS Topology Watch Items
 
@@ -148,4 +153,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 | 2. Direct Mode (M0) | 3/3 | Complete    | 2026-12-01 |
 | 3. Multiplexing & Concurrency (M1) | 3/3 | Complete    | 2026-12-02 |
 | 4. Relay + Pairing + Crypto + Reconnect (M2) | 5/5 | Complete    | 2026-12-02 |
-| 5. Polish (M3) | TBD | Not started | - |
+| 5. Polish (M3) | 2/5 | In Progress | - |
