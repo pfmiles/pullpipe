@@ -251,8 +251,19 @@ fn pending_identity_remote(
             keys::StaticsState::Missing => {}
         }
     }
-    let code = code.ok_or_else(|| {
-        anyhow::anyhow!("no persisted statics and no pairing code — reconnect is impossible")
+    let code = code.ok_or_else(|| match &corrupt_bundle {
+        // A CORRUPT bundle + no code is the one code-less case that can NEVER
+        // reconnect without operator action — the error must name the remedy
+        // (rerun with --pair-code to re-pair, or remove the boundary file),
+        // mirroring the maintainer side's one-shot WARN.
+        Some(problem) => anyhow::anyhow!(
+            "relay statics for {relay} are corrupt ({}); rerun with --pair-code to re-pair, or remove {} to restore persisted reconnects",
+            problem.detail,
+            problem.secret.display()
+        ),
+        None => {
+            anyhow::anyhow!("no persisted statics and no pairing code — reconnect is impossible")
+        }
     })?;
     Ok((
         relay_hash_of(code),
@@ -473,7 +484,20 @@ pub async fn run(args: RemoteArgs) -> Result<(), ConfigError> {
         Ok(EnvelopeKey::Psk(psk))
     }
     let code = args.pair_code.clone();
-    let direct = code.is_none();
+    // RELY-03 / CI run 47109947588: relay-mode selection must be
+    // statics-aware. A restarted remote WITHOUT --pair-code must still run
+    // the relay re-dial loop — the persisted slot-2 statics answer KK
+    // ("reconnect without re-pairing"). The old code-only selection silently
+    // routed that restart into DIRECT mode: the remote then speaks Noise
+    // responder semantics (zero bytes first) over what is actually a relay
+    // dial, the relay's 10 s pairing-hello read times out and rejects every
+    // attempt, and recovery stalls forever (the soak-chaos kill-9 leg's 90 s
+    // budget). CORRUPT statics select relay mode too so each failed attempt
+    // logs the actionable remedy instead of silently mis-dialing the relay.
+    let direct = !relay_mode(
+        code.as_deref(),
+        &keys::probe_statics(&keys::keys_dir(), &args.connect.to_string(), 2),
+    );
     let key = if direct {
         direct_key(&args)?
     } else {
@@ -555,6 +579,18 @@ pub fn timeout_from_flag(secs: u64) -> Option<Duration> {
     }
 }
 
+/// RELY-03 mode selection (pure, unit-tested — CI run 47109947588): the remote
+/// runs the relay re-dial loop when a pairing code is supplied OR a persisted
+/// slot-2 identity exists for this connect target — a code-less restart of a
+/// paired remote reconnects via KK, "reconnect without re-pairing". A CORRUPT
+/// bundle also selects relay mode: falling through to direct mode would
+/// silently mis-dial the relay as a direct local (the exact stall the soak
+/// kill-9 leg hit), whereas the relay loop's per-attempt failure line carries
+/// the actionable remedy (rerun with --pair-code, or remove the named file).
+pub fn relay_mode(code: Option<&str>, slot2: &keys::StaticsState) -> bool {
+    code.is_some() || !matches!(slot2, keys::StaticsState::Missing)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -620,5 +656,76 @@ mod tests {
             }
             _ => panic!("a corrupt bundle must carry its notice on first contact"),
         }
+    }
+
+    /// RELY-03 mode-selection regression (CI run 47109947588): a code-less
+    /// restart of a paired remote must select the relay re-dial loop when
+    /// slot-2 statics exist (Loaded OR Corrupt — corrupt must fail loudly per
+    /// attempt with the remedy, never silently mis-dial the relay as a direct
+    /// local), and direct mode only when there is neither a code nor any
+    /// persisted identity. This is the statics-aware selection the soak-chaos
+    /// kill-9 leg depends on for its no-`--pair-code` respawn.
+    #[test]
+    fn relay_mode_selects_relay_on_persisted_statics_without_code() {
+        let relay = TargetAddr::parse_str("relay.example:9000").expect("parses");
+        // MISSING: direct mode without a code; relay mode with one.
+        let missing_dir = temp_dir();
+        let missing = keys::probe_statics(&missing_dir, &relay.to_string(), 2);
+        assert!(matches!(missing, keys::StaticsState::Missing));
+        assert!(
+            !relay_mode(None, &missing),
+            "no code + no statics = direct mode"
+        );
+        assert!(
+            relay_mode(Some("12345678"), &missing),
+            "a code forces relay mode"
+        );
+        // LOADED: relay mode even without a code (KK reconnect).
+        let loaded_dir = temp_dir();
+        keys::save_statics(
+            &loaded_dir,
+            &relay.to_string(),
+            2,
+            &keys::Statics {
+                own_secret: [7u8; 32],
+                own_public: [8u8; 32],
+                peer_static: [9u8; 32],
+            },
+        )
+        .expect("statics save");
+        let loaded = keys::probe_statics(&loaded_dir, &relay.to_string(), 2);
+        assert!(matches!(loaded, keys::StaticsState::Loaded(_)));
+        assert!(
+            relay_mode(None, &loaded),
+            "persisted statics must force relay mode"
+        );
+        // CORRUPT: relay mode without a code, and the per-attempt error must
+        // carry the actionable remedy (rerun --pair-code / remove the file).
+        let corrupt_dir = temp_dir();
+        let secret = corrupt_dir.join(format!(
+            "{}.sec",
+            keys::blake2_hex_name(&relay.to_string(), 2, "own-secret")
+        ));
+        std::fs::write(&secret, [0x5Cu8; 31]).expect("corrupt secret written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod");
+        }
+        let corrupt = keys::probe_statics(&corrupt_dir, &relay.to_string(), 2);
+        assert!(matches!(corrupt, keys::StaticsState::Corrupt(_)));
+        assert!(
+            relay_mode(None, &corrupt),
+            "corrupt statics must not fall into direct mode"
+        );
+        let err = pending_identity_remote(&relay, None, Some(&corrupt_dir))
+            .err()
+            .expect("corrupt + no code must fail loudly, per attempt");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("--pair-code") && msg.contains("remove "),
+            "the remedy must ride the error: {msg}"
+        );
     }
 }
