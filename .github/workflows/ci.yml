@@ -51,7 +51,9 @@ jobs:
         if: matrix.artifact == 'musl'
         shell: bash
         run: |
-          curl -fsSL https://ziglang.org/download/0.17.0/zig-linux-x86_64-0.17.0.tar.xz -o /tmp/zig.tar.xz
+          # R-05-02: the official index publishes tarballs as zig-<arch>-<os>-…
+          # (zig-x86_64-linux-…); the old zig-linux-x86_64-… form 404s.
+          curl -fsSL https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz -o /tmp/zig.tar.xz
           echo "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026  /tmp/zig.tar.xz" | sha256sum -c -
           sudo tar -xJf /tmp/zig.tar.xz -C /usr/local --strip-components=1
           zig version
