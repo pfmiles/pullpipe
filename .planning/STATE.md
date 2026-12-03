@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 5
 current_phase_name: Polish (M3)
 status: executing
-stopped_at: Phase 04 complete, ready to plan Phase 5
-last_updated: "2026-12-03T07:45:09.021Z"
+stopped_at: Completed 05-polish-m3-05-PLAN.md
+last_updated: "2026-12-03T08:25:07.206Z"
 last_activity: 2026-12-03
 last_activity_desc: Phase 5 execution started
-state_head: ecf4af0775835a68bfa4bc959e7058b9ad78926c
+state_head: 55e097228d907851f1c44a63eac3d9770af68be2
 progress:
   total_phases: 5
   completed_phases: 4
   total_plans: 20
-  completed_plans: 19
+  completed_plans: 20
 milestone_name: milestone
 ---
 
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-02)
 ## Current Position
 
 Phase: 5 (Polish (M3)) — EXECUTING
-Plan: 4 of 5
+Plan: 5 of 5
 Status: Ready to execute
 Last activity: 2026-12-03 — Phase 5 execution started
 
@@ -78,6 +78,7 @@ Progress: [████████░░] 80% · [░░░░░░░░░�
 | Phase 04 P03 | 45 min | 2 tasks | 11 files |
 | Phase 04 P04 | 60 min | 3 tasks | 13 files |
 | Phase 04 P05 | 52 min | 3 tasks | 5 files |
+| Phase 5 P05 | 25min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -143,6 +144,8 @@ Recent decisions affecting current work:
 - [Phase 04]: statics_dir None is the no-disk fixture path; the maintainer persists via keys_dir
 - [Phase 04]: killable JoinSet relay makes fixture outages REAL (aborted splices)
 - [Phase 04]: T4/T5 through-relay legs remain donor-proven; T1/T2 re-ridden in the reconnect fixture
+- [Phase 5]: 05-SECURITY.md finalized only after relay_m2 13/13 + noise_m2 5/5 + security_m3 6/6 green + RELY-01 grep re-run clean on the final tree
+- [Phase 5]: musl size gate frozen at 1966080 B on the 1950704 B live measurement with the ~500 KiB OPS-03 deviation recorded honestly (D-05-08)
 
 ### Pending Todos
 
@@ -168,6 +171,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-02
-Stopped at: Phase 04 complete, ready to plan Phase 5
+Last session: 2026-12-03T08:25:01.659Z
+Stopped at: Completed 05-polish-m3-05-PLAN.md
 Resume file: None
