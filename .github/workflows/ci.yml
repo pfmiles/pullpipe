@@ -28,6 +28,10 @@ jobs:
   # daemon, native MSVC PE windows client (zigbuild cannot produce MSVC; the
   # windows artifact builds natively on the pinned MSVC toolchain + /STACK cfg).
   release-artifacts:
+    # R-05-05: the matrix's ugliest leg (zig download + cargo-zigbuild from
+    # source + zigbuild) is multi-minute; cap hangs from burning a full
+    # runner hour. 30 min leaves ~5-10x headroom over warm-cache runtimes.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -115,6 +119,10 @@ jobs:
   # if root/netns tooling are unavailable. Not extended across the 3-OS matrix.
   soak-chaos:
     runs-on: ubuntu-latest
+    # R-05-05: debug build + the ~5 min disruptive suite; the cap's real job
+    # is bounding a hung netns teardown (T-05-04) instead of a full runner
+    # hour. 30 min gives warm-cache runs ~6x headroom.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch; channel from rust-toolchain.toml (1.85)
