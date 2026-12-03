@@ -261,16 +261,31 @@ fn rely01_self_scan_full_codebase() {
 }
 
 /// The durable no-secrets-in-logs gate over the SOURCE: no `tracing::` call
-/// site may interpolate code/PSK material. This is the gate that catches the
-/// class of the phase-4 re-pair line (a code printing bug) — run it before
-/// every release.
+/// site in ANY src/ module may interpolate code/PSK material. This is the
+/// gate that catches the class of the phase-4 re-pair line (a code printing
+/// bug) — run it before every release. R-05-08: the module list is the
+/// COMPLETE src/ inventory (SECURITY.md T-05-07's "every logging call site
+/// in src/" claim is therefore literally true), not just the four modules
+/// that were covered at first landing.
 #[test]
 fn no_secret_material_in_logging_call_sites() {
     for (file, src) in [
+        ("src/audit.rs", include_str!("../src/audit.rs")),
+        ("src/cli.rs", include_str!("../src/cli.rs")),
+        ("src/config.rs", include_str!("../src/config.rs")),
+        ("src/crypto.rs", include_str!("../src/crypto.rs")),
+        ("src/hello.rs", include_str!("../src/hello.rs")),
+        ("src/keys.rs", include_str!("../src/keys.rs")),
+        ("src/lib.rs", include_str!("../src/lib.rs")),
         ("src/local.rs", include_str!("../src/local.rs")),
-        ("src/remote.rs", include_str!("../src/remote.rs")),
+        ("src/logging.rs", include_str!("../src/logging.rs")),
+        ("src/main.rs", include_str!("../src/main.rs")),
         ("src/pairing.rs", include_str!("../src/pairing.rs")),
+        ("src/policy.rs", include_str!("../src/policy.rs")),
+        ("src/pump.rs", include_str!("../src/pump.rs")),
         ("src/relay.rs", include_str!("../src/relay.rs")),
+        ("src/remote.rs", include_str!("../src/remote.rs")),
+        ("src/session.rs", include_str!("../src/session.rs")),
     ] {
         let mut line_no = 0usize;
         for line in src.lines() {
