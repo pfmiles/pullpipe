@@ -403,10 +403,14 @@ fn netem_loss_flows_complete() {
     ];
     let mut relay = spawn_netns_child(&net, bin(), &relay_args, &envs);
 
+    // R-05-03: the remote runs in the SAME netns as the relay, so it dials
+    // the relay's in-netns veth address (10.66.0.2) — the netns loopback has
+    // no listener; 127.0.0.1 there ECONNREFUSEDs forever (plan 05-04 Task-2:
+    // "remote inside the netns (dialing the relay's netns address)").
     let remote_args = vec![
         "remote".to_string(),
         "--connect".to_string(),
-        format!("127.0.0.1:{relay_port}"),
+        format!("10.66.0.2:{relay_port}"),
         "--pair-code".to_string(),
         CODE.to_string(),
     ];
